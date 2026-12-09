@@ -1,0 +1,6 @@
+{
+  "name": "FollowUp AI",
+  "description": "AI-assisted task tracking and Ask AI workspace across Outlook and Teams with PDPA and Azure readiness controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
