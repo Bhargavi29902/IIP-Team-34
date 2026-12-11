@@ -4,12 +4,14 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url"
 import { AskAI } from "./pages/AskAI"
 import {
   disconnectOutlookSession,
+  fetchLiveOutlookCalendar,
   fetchOutlookConnectionStatus,
   fetchLiveOutlookMessagesWithStatus,
   getInMemoryOutlookSession,
   setInMemoryOutlookSession,
   startOutlookOAuthPopup,
   syncOutlookCookieSession,
+  type LiveOutlookEvent,
   type LiveOutlookMessage,
   type OutlookAuthorizedUser,
 } from "./components/ask/outlookOAuthClient"
@@ -11901,6 +11903,7 @@ function NotificationPanel({
   onDismiss,
   onMarkAllRead,
   onOpenTask,
+  onOpenMeetingReminder,
 }: {
   close: () => void
   nav: (p: Page) => void
@@ -11910,6 +11913,7 @@ function NotificationPanel({
   onDismiss: (id: number) => void
   onMarkAllRead: () => void
   onOpenTask: (taskId: number) => void
+  onOpenMeetingReminder?: () => void
 }) {
   const unreadCount = notifications.filter((item) => item.unread).length
   return (
@@ -11947,6 +11951,11 @@ function NotificationPanel({
               onClick={() => {
                 onRead(notification.id)
                 if (notification.taskId) onOpenTask(notification.taskId)
+                else if (
+                  notification.title.startsWith("Meeting prep") &&
+                  onOpenMeetingReminder
+                )
+                  onOpenMeetingReminder()
                 else nav("dashboard")
                 close()
               }}
@@ -11956,7 +11965,13 @@ function NotificationPanel({
               </span>
               <div>
                 <b>{notification.title}</b>
-                <p>{notification.taskId ? "Open task details" : "Open home"}</p>
+                <p>
+                  {notification.taskId
+                    ? "Open task details"
+                    : notification.title.startsWith("Meeting prep")
+                      ? "Open 15-min meeting reminder"
+                      : "Open home"}
+                </p>
                 <small>{notification.createdAt}</small>
               </div>
               {notification.unread && <i />}
@@ -12241,7 +12256,7 @@ function ModalView({
               "Work type",
               "Last updated",
             ].map((x, i) => (
-              <label>
+              <label key={x}>
                 <input type="checkbox" defaultChecked={i < 8} />
                 <span>{x}</span>
               </label>
@@ -12292,7 +12307,7 @@ function ModalView({
           {meetingTasks
             .filter((t) => meetingOverdue.includes(t))
             .map((t) => (
-              <div>
+              <div key={t.id}>
                 <span>
                   <Badge status="Overdue" />
                   <b>{t.title}</b>
@@ -12306,7 +12321,7 @@ function ModalView({
           {meetingTasks
             .filter((t) => meetingWaiting.includes(t))
             .map((t) => (
-              <div>
+              <div key={t.id}>
                 <span>
                   <Badge status={t.status} />
                   <b>{t.title}</b>
@@ -12320,7 +12335,7 @@ function ModalView({
           {meetingTasks
             .filter((t) => meetingReview.includes(t))
             .map((t) => (
-              <div>
+              <div key={t.id}>
                 <span>
                   <Badge status={t.status} />
                   <b>{t.title}</b>
@@ -12332,7 +12347,7 @@ function ModalView({
           {meetingTasks
             .filter((t) => meetingDecisions.includes(t))
             .map((t) => (
-              <div>
+              <div key={t.id}>
                 <span>
                   <Badge status="Pending clarification" />
                   <b>{t.title}</b>
@@ -12342,7 +12357,7 @@ function ModalView({
             ))}
           <h3>Other open items</h3>
           {meetingOther.slice(0, 3).map((t) => (
-            <div>
+            <div key={t.id}>
               <span>
                 <Badge status={t.status} />
                 <b>{t.title}</b>
@@ -12576,6 +12591,7 @@ function AppShell({
   notifications,
   setNotifications,
   onOpenTask,
+  onOpenMeetingReminder,
 }: {
   page: Page
   setPage: (p: Page) => void
@@ -12598,6 +12614,7 @@ function AppShell({
   notifications: AppNotification[]
   setNotifications: React.Dispatch<React.SetStateAction<AppNotification[]>>
   onOpenTask: (taskId: number) => void
+  onOpenMeetingReminder?: () => void
 }) {
   const [profile, setProfile] = useState(false)
   const [globalSearch, setGlobalSearch] = useState("")
@@ -13097,6 +13114,7 @@ function AppShell({
             )
           }
           onOpenTask={onOpenTask}
+          onOpenMeetingReminder={onOpenMeetingReminder}
         />
       )}
     </div>
@@ -13198,6 +13216,12 @@ export default function App() {
   const [importedReviewItems, setImportedReviewItems] =
     useState<ImportedReviewItem[]>([])
   const [meetingReminderActive, setMeetingReminderActive] = useState(false)
+  const [meetingPopupOpen, setMeetingPopupOpen] = useState(false)
+  const [meetingPopupDismissed, setMeetingPopupDismissed] = useState(false)
+  const [liveCalendarMeeting, setLiveCalendarMeeting] =
+    useState<LiveOutlookEvent | null>(null)
+  const autoMeetingTriggeredRef = useRef(false)
+  const meetingSnoozeTimerRef = useRef<number | null>(null)
   const [outlookSelectedText, setOutlookSelectedText] = useState("")
   const [mailboxEmails, setMailboxEmails] =
     useState<MailboxEmail[]>(seededMailboxEmails)
@@ -13343,6 +13367,20 @@ export default function App() {
       }
     })
   }, [])
+  useEffect(() => {
+    let cancelled = false
+    if (!outlookConnected) {
+      setLiveCalendarMeeting(null)
+      return
+    }
+    void fetchLiveOutlookCalendar().then((events) => {
+      if (cancelled) return
+      setLiveCalendarMeeting(events[0] || null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [outlookConnected])
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(DEMO_STORAGE_KEY)
@@ -13671,7 +13709,11 @@ export default function App() {
       },
     ])
   }
-  const activateMeetingReminder = () => {
+  const activateMeetingReminder = (showPopup = true) => {
+    if (meetingSnoozeTimerRef.current !== null) {
+      window.clearTimeout(meetingSnoozeTimerRef.current)
+      meetingSnoozeTimerRef.current = null
+    }
     setMeetingReminderActive((active) => {
       if (!active)
         setNotifications((current) => [
@@ -13686,7 +13728,40 @@ export default function App() {
         ])
       return true
     })
+    if (showPopup) {
+      setMeetingPopupDismissed(false)
+      setMeetingPopupOpen(true)
+    }
   }
+  useEffect(
+    () => () => {
+      if (meetingSnoozeTimerRef.current !== null) {
+        window.clearTimeout(meetingSnoozeTimerRef.current)
+      }
+    },
+    [],
+  )
+  useEffect(() => {
+    const inWorkspace =
+      page !== "login" && page !== "permissions" && page !== "onboarding"
+    if (!inWorkspace) {
+      autoMeetingTriggeredRef.current = false
+      setMeetingPopupOpen(false)
+      return
+    }
+    if (
+      role === "Admin / IT" ||
+      meetingPopupDismissed ||
+      autoMeetingTriggeredRef.current
+    ) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      autoMeetingTriggeredRef.current = true
+      activateMeetingReminder(true)
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [page, role, meetingPopupDismissed])
   const mailboxFlaggedCount = mailboxEmails.filter(
     (email) => email.risk !== "Safe" && !email.quarantined && !email.resolved,
   ).length
@@ -14068,8 +14143,108 @@ export default function App() {
         setFocusTaskId(taskId)
         setPage("tasks")
       }}
+      onOpenMeetingReminder={() => activateMeetingReminder(true)}
     >
       {body}
+      {meetingPopupOpen && role !== "Admin / IT" && (() => {
+        const defaultMeeting = sampleCalendarData.meetings[0]
+        const meetingTitle = liveCalendarMeeting?.title || defaultMeeting.title
+        const meetingLocation = liveCalendarMeeting?.location || "Microsoft Teams"
+        const meetingTimeLabel = liveCalendarMeeting?.start
+          ? `${formatSingaporeTime(liveCalendarMeeting.start, {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              hour: "numeric",
+              minute: "2-digit",
+            })} SGT`
+          : "Tue 17 Nov · 10:30 AM – 11:30 AM SGT"
+        const meetingAttendees = liveCalendarMeeting?.organizer
+          ? `Organiser: ${liveCalendarMeeting.organizer}`
+          : defaultMeeting.attendees.join(", ")
+        const prepTasks = taskData.filter((t) =>
+          t.engagement.startsWith("Client A"),
+        )
+        const overdueCount = prepTasks.filter((t) => t.overdue).length
+        const waitingCount = prepTasks.filter(
+          (t) => t.status === "With client for review",
+        ).length
+        const decisionCount = prepTasks.filter(
+          (t) => t.status === "Pending clarification",
+        ).length
+        return (
+          <aside
+            className="meeting-popup card"
+            role="dialog"
+            aria-modal="false"
+            aria-label={`${config.reminderLeadMinutes}-minute meeting reminder`}
+          >
+            <div className="meeting-popup-head">
+              <span className="meeting-popup-pill">
+                <Icon name="clock" size={13} />
+                Starting in {config.reminderLeadMinutes} min
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Dismiss meeting reminder"
+                onClick={() => {
+                  setMeetingPopupOpen(false)
+                  setMeetingPopupDismissed(true)
+                }}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+            <div className="meeting-popup-body">
+              <h3>{meetingTitle}</h3>
+              <p className="meeting-popup-meta">
+                {meetingTimeLabel} · {meetingLocation}
+              </p>
+              <p className="meeting-popup-attendees">{meetingAttendees}</p>
+              <div className="meeting-popup-stats tabular-nums">
+                <span>
+                  <b>{overdueCount}</b> overdue
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <b>{waitingCount}</b> with client
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <b>{decisionCount}</b> need decisions
+                </span>
+              </div>
+            </div>
+            <div className="meeting-popup-actions">
+              <Button
+                onClick={() => {
+                  setMeetingPopupOpen(false)
+                  setMeetingPopupDismissed(true)
+                  setModal("meeting")
+                }}
+              >
+                Open meeting prep
+              </Button>
+              <Button
+                kind="secondary"
+                onClick={() => {
+                  setMeetingPopupOpen(false)
+                  setMeetingPopupDismissed(true)
+                  meetingSnoozeTimerRef.current = window.setTimeout(() => {
+                    meetingSnoozeTimerRef.current = null
+                    setMeetingPopupDismissed(false)
+                    setMeetingPopupOpen(true)
+                  }, 5 * 60 * 1000)
+                  toast("Meeting reminder snoozed for 5 minutes")
+                }}
+              >
+                Snooze 5 min
+              </Button>
+            </div>
+          </aside>
+        )
+      })()}
       {modal && (
         <ModalView
           modal={modal}
