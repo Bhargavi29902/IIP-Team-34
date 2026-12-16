@@ -24,8 +24,6 @@ import {
   type EntraMockUser,
   type TodayMeeting,
   ENTRA_MOCK_USERS,
-  INITIAL_ACTIVITY_LOG,
-  INITIAL_ASK_TASKS,
   SUGGESTION_CHIPS,
   filterTasksByRole,
 } from "../mockData";
@@ -96,7 +94,7 @@ export function AskAI({
   const [consentState, setConsentState] = useState<ConsentState>("pending");
   const [showFullPii, setShowFullPii] = useState(false);
 
-  const [tasks, setTasks] = useState<AskTask[]>(INITIAL_ASK_TASKS);
+  const [tasks, setTasks] = useState<AskTask[]>([]);
   const [liveMeetings, setLiveMeetings] = useState<TodayMeeting[] | undefined>(undefined);
   const [liveMailCount, setLiveMailCount] = useState<number>(0);
   const [isLiveMailboxLoaded, setIsLiveMailboxLoaded] = useState(false);
@@ -108,9 +106,7 @@ export function AskAI({
 
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
-  const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(
-    INITIAL_ACTIVITY_LOG,
-  );
+  const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>([]);
 
   const activeStreamRef = useRef<AskStreamSubscription | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -170,8 +166,8 @@ export function AskAI({
     if (!outlookConnected) {
       setIsLiveMailboxLoaded(false);
       setLiveMailCount(0);
-      setLiveMeetings(undefined);
-      setTasks(INITIAL_ASK_TASKS);
+      setLiveMeetings([]);
+      setTasks([]);
       return;
     }
 
@@ -188,17 +184,20 @@ export function AskAI({
         );
         if (mappedTasks.length > 0) {
           setTasks(mappedTasks);
+        } else {
+          setTasks([]);
         }
         setLiveMailCount(msgResult.messages.length);
         setIsLiveMailboxLoaded(true);
       } else {
         setIsLiveMailboxLoaded(false);
         setLiveMailCount(0);
+        setTasks([]);
       }
       if (calEvents.length > 0) {
         setLiveMeetings(mapLiveOutlookEventsToMeetings(calEvents));
       } else {
-        setLiveMeetings(undefined);
+        setLiveMeetings([]);
       }
     });
 

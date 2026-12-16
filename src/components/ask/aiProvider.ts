@@ -4,11 +4,7 @@ import type {
   HandoffChainData,
   TodayMeeting,
 } from "../../mockData";
-import {
-  REPORT_HANDOFF,
-  TODAY_MEETINGS,
-  filterTasksByRole,
-} from "../../mockData";
+import { filterTasksByRole } from "../../mockData";
 
 export type AskAnswerType = "taskList" | "handoff" | "timeline" | "text";
 
@@ -53,10 +49,9 @@ export class MockProvider implements AiProvider {
     const q = question.trim().toLowerCase();
     const visibleTasks = filterTasksByRole(context.tasks, context.role, context.staffUserName);
     const activeTasks = visibleTasks.filter((t) => !t.dismissed);
-    const activeMeetings =
-      context.meetings && context.meetings.length > 0 ? context.meetings : TODAY_MEETINGS;
+    const activeMeetings = context.meetings ?? [];
     const isLive = Boolean(context.liveMailbox?.isLive);
-    const mailOwnerLabel = context.liveMailbox?.userEmail || "priya.n.cla@outlook.com";
+    const mailOwnerLabel = context.liveMailbox?.userEmail || "your mailbox";
 
     if (
       q.includes("holding up") ||
@@ -64,18 +59,12 @@ export class MockProvider implements AiProvider {
       q.includes("bottleneck") ||
       q.includes("handoff")
     ) {
-      const holderName =
-        REPORT_HANDOFF.nodes.find((n) => n.isCurrentHolder)?.name ?? "Meera";
-      const summary =
-        context.role === "Staff"
-          ? `${holderName} has the Acme Audit Summary Report after your handoff — waiting 3 days for review.`
-          : `${holderName} is currently holding the Acme Audit Summary Report, waiting 3 days since Rahul handed it off.`;
-
       return {
-        type: "handoff",
-        summary,
-        handoff: REPORT_HANDOFF,
-        quickReplies: ["Remind Meera", "Show my calendar"],
+        type: "text",
+        summary: activeTasks.length
+          ? `I found ${activeTasks.length} current task${activeTasks.length === 1 ? "" : "s"}, but the available live data does not identify task handoffs.`
+          : "No live task data is available to identify a report handoff.",
+        quickReplies: ["Show my calendar", "What's overdue?"],
       };
     }
 
@@ -91,8 +80,7 @@ export class MockProvider implements AiProvider {
         return score[a.dueTone] - score[b.dueTone];
       });
       const topTask = sorted[0];
-      const calendarOrigin =
-        context.meetings && context.meetings.length > 0 ? "from Outlook Calendar" : "on the schedule";
+      const calendarOrigin = isLive ? "in Outlook Calendar" : "in the current data";
       const summary =
         context.role === "Staff"
           ? `You have ${activeMeetings.length} meetings today ${calendarOrigin} and ${sorted.length} tasks slotted between them.`
@@ -105,7 +93,7 @@ export class MockProvider implements AiProvider {
         tasks: sorted,
         topPriorityTask: topTask,
         whyFirst: topTask
-          ? `${topTask.dueDate === "3d late" ? "3 days overdue" : topTask.dueDate} and prioritized from ${isLive ? mailOwnerLabel : "Acme audit"}.`
+          ? `${topTask.dueDate} and prioritized from ${isLive ? mailOwnerLabel : "the available task data"}.`
           : "All assigned tasks are cleared.",
         quickReplies: ["Remind Priya", "What's in Priya's Outlook inbox?"],
       };
@@ -116,10 +104,7 @@ export class MockProvider implements AiProvider {
       q.includes("email") ||
       q.includes("mail") ||
       q.includes("outlook") ||
-      q.includes("priya") ||
       q.includes("overdue") ||
-      q.includes("acme") ||
-      q.includes("audit") ||
       q.includes("task") ||
       q.includes("priority") ||
       q.includes("slow")
@@ -127,9 +112,7 @@ export class MockProvider implements AiProvider {
       const overdueCount = activeTasks.filter((t) => t.dueTone === "red").length;
       const summary = isLive
         ? `Checked ${context.liveMailbox?.outlookCount ?? activeTasks.length} live emails in ${mailOwnerLabel} and extracted ${activeTasks.length} items (${overdueCount} urgent/overdue).`
-        : context.role === "Staff"
-          ? `You have ${activeTasks.length} tasks in Priya's queue (${overdueCount} overdue) — please verify before confirming.`
-          : `Found ${activeTasks.length} tasks from Priya's mailbox (${overdueCount} overdue) ranked by urgency.`;
+        : `Found ${activeTasks.length} task${activeTasks.length === 1 ? "" : "s"} in the available data (${overdueCount} overdue).`;
 
       return {
         type: "taskList",
@@ -143,13 +126,11 @@ export class MockProvider implements AiProvider {
       type: "text",
       summary: isLive
         ? `Connected to live Outlook (${mailOwnerLabel}, ${context.liveMailbox?.outlookCount ?? 0} messages loaded). Try asking about Priya's Outlook inbox, overdue tasks, or today's schedule.`
-        : context.role === "Staff"
-          ? `Showing ${context.staffUserName}'s personal view. Try one of the quick questions below to inspect Priya's mailbox tasks, handoffs, or schedule.`
-          : "I can check Priya's Outlook inbox, overdue tasks, report handoffs, or today's schedule.",
+        : `No live Outlook data is connected. There are ${activeTasks.length} tasks in the current context.`,
       suggestions: [
-        "What's in Priya's Outlook inbox?",
-        "What's overdue on the Acme audit?",
-        "Who is holding up the report?",
+        "Summarize my inbox",
+        "What's overdue?",
+        "Who needs a follow-up?",
         "What does my day look like?",
       ],
     };

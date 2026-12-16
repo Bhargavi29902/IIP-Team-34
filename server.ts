@@ -48,7 +48,7 @@ const OUTLOOK_SCOPES = [
 
 const OUTLOOK_SESSION_COOKIE = "followup_outlook_session";
 
-function getOAuthConfig() {
+function getOAuthConfig(req: Request) {
   const clientId = (process.env.MICROSOFT_CLIENT_ID || "").trim();
   const clientSecret = (process.env.MICROSOFT_CLIENT_SECRET || "").trim();
   const rawTenant = (process.env.MICROSOFT_TENANT_ID || "common")
@@ -62,10 +62,14 @@ function getOAuthConfig() {
       : "common";
 
   const rawAppUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  const forwardedHost = req.get("x-forwarded-host")?.split(",")[0].trim();
+  const requestHost = forwardedHost || req.get("host");
   const baseUrl =
     rawAppUrl && rawAppUrl !== "MY_APP_URL"
       ? rawAppUrl
-      : `http://localhost:${PORT}`;
+      : requestHost
+        ? `${req.protocol}://${requestHost}`
+        : `http://localhost:${PORT}`;
   const redirectUri = `${baseUrl}/auth/callback`;
 
   return {
@@ -153,7 +157,7 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
   const isHttps =
     req.secure ||
     req.headers["x-forwarded-proto"] === "https" ||
-    getOAuthConfig().redirectUri.startsWith("https://");
+    getOAuthConfig(req).redirectUri.startsWith("https://");
   const attrs = [
     `${OUTLOOK_SESSION_COOKIE}=${encodeURIComponent(token)}`,
     "Path=/",
@@ -168,7 +172,7 @@ function clearSessionCookie(req: Request, res: Response): void {
   const isHttps =
     req.secure ||
     req.headers["x-forwarded-proto"] === "https" ||
-    getOAuthConfig().redirectUri.startsWith("https://");
+    getOAuthConfig(req).redirectUri.startsWith("https://");
   const attrs = [
     `${OUTLOOK_SESSION_COOKIE}=`,
     "Path=/",
@@ -257,6 +261,7 @@ export function createApiRouter(accountStore: AccountStore) {
 
   async function ensureValidOutlookAccessToken(
     account: AccountRecord,
+    req: Request,
   ): Promise<{ account: AccountRecord; accessToken: string | null }> {
     if (
       account.outlookAccessToken &&
@@ -278,7 +283,7 @@ export function createApiRouter(accountStore: AccountStore) {
       return { account, accessToken: null };
     }
 
-    const { clientId, clientSecret } = getOAuthConfig();
+    const { clientId, clientSecret } = getOAuthConfig(req);
     if (!clientId || !clientSecret) {
       return { account, accessToken: null };
     }
@@ -351,7 +356,7 @@ export function createApiRouter(accountStore: AccountStore) {
       res.status(401).json({ error: "Outlook session missing or expired." });
       return;
     }
-    ensureValidOutlookAccessToken(resolved.account)
+    ensureValidOutlookAccessToken(resolved.account, req)
       .then(({ account, accessToken }) => {
         if (!accessToken) {
           res
@@ -373,7 +378,7 @@ export function createApiRouter(accountStore: AccountStore) {
   // 1. Construct real Microsoft OAuth authorization URL
   router.get("/api/auth/outlook/url", (req: Request, res: Response) => {
     purgeExpiredStates();
-    const { clientId, tenantId, redirectUri, configured } = getOAuthConfig();
+    const { clientId, tenantId, redirectUri, configured } = getOAuthConfig(req);
     const requestedAuthority =
       typeof req.query.authority === "string"
         ? req.query.authority.trim().toLowerCase()
@@ -487,7 +492,7 @@ export function createApiRouter(accountStore: AccountStore) {
     }
 
     pendingStates.delete(state);
-    const { clientId, clientSecret } = getOAuthConfig();
+    const { clientId, clientSecret } = getOAuthConfig(req);
 
     if (!clientId || !clientSecret) {
       res
@@ -668,7 +673,7 @@ export function createApiRouter(accountStore: AccountStore) {
 
   // 3. Account Auth & Profile API
   router.get("/api/auth/me", async (req: Request, res: Response) => {
-    const { configured: oauthConfigured } = getOAuthConfig();
+    const { configured: oauthConfigured } = getOAuthConfig(req);
     const resolved = resolveSessionAccount(req);
     if (!resolved) {
       res.json({
@@ -681,6 +686,7 @@ export function createApiRouter(accountStore: AccountStore) {
 
     const { account, accessToken } = await ensureValidOutlookAccessToken(
       resolved.account,
+      req,
     );
     res.json({
       authenticated: true,
@@ -712,7 +718,7 @@ export function createApiRouter(accountStore: AccountStore) {
       accountStore.upsertDemoAccount(requestedEmail);
     const sessionToken = accountStore.createSession(initialAccount.id);
     const { account, accessToken } =
-      await ensureValidOutlookAccessToken(initialAccount);
+      await ensureValidOutlookAccessToken(initialAccount, req);
 
     setSessionCookie(req, res, sessionToken);
     res.json({
@@ -808,6 +814,7 @@ export function createApiRouter(accountStore: AccountStore) {
     setSessionCookie(req, res, resolved.token);
     const { account, accessToken } = await ensureValidOutlookAccessToken(
       resolved.account,
+      req,
     );
     res.json({
       connected: Boolean(accessToken),
@@ -826,7 +833,7 @@ export function createApiRouter(accountStore: AccountStore) {
       res.json({ connected: false, authenticated: false });
       return;
     }
-    ensureValidOutlookAccessToken(resolved.account)
+    ensureValidOutlookAccessToken(resolved.account, req)
       .then(({ account, accessToken }) => {
         res.json({
           connected: Boolean(accessToken),
@@ -847,36 +854,48 @@ export function createApiRouter(accountStore: AccountStore) {
     async (req: Request, res: Response) => {
       const { outlookAccessToken } = req as AuthenticatedRequest;
       try {
-        const graphRes = await fetch(
-          "https://graph.microsoft.com/v1.0/me/messages?$top=15&$orderby=receivedDateTime desc&$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview,body,hasAttachments,isRead",
-          {
+        type GraphMessage = {
+          id: string;
+          subject?: string;
+          isRead?: boolean;
+          from?: { emailAddress?: { name?: string; address?: string } };
+          toRecipients?: Array<{
+            emailAddress?: { name?: string; address?: string };
+          }>;
+          receivedDateTime?: string;
+          bodyPreview?: string;
+          body?: { contentType?: string; content?: string };
+          hasAttachments?: boolean;
+        };
+        const params = new URLSearchParams({
+          $top: "100",
+          $orderby: "receivedDateTime desc",
+          $select:
+            "id,subject,from,toRecipients,receivedDateTime,bodyPreview,body,hasAttachments,isRead",
+        });
+        let nextUrl: string | undefined =
+          `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?${params.toString()}`;
+        const graphMessages: GraphMessage[] = [];
+        while (nextUrl) {
+          const graphRes = await fetch(nextUrl, {
             headers: {
               Authorization: `Bearer ${outlookAccessToken}`,
               Prefer: 'outlook.body-content-type="text"',
             },
-          },
-        );
-        if (!graphRes.ok) {
-          res.status(graphRes.status).json({
-            error: "Microsoft Graph refused message read request.",
           });
-          return;
+          if (!graphRes.ok) {
+            res.status(graphRes.status).json({
+              error: "Microsoft Graph refused message read request.",
+            });
+            return;
+          }
+          const data = (await graphRes.json()) as {
+            value?: GraphMessage[];
+            "@odata.nextLink"?: string;
+          };
+          graphMessages.push(...(data.value ?? []));
+          nextUrl = data["@odata.nextLink"];
         }
-        const data = (await graphRes.json()) as {
-          value?: Array<{
-            id: string;
-            subject?: string;
-            isRead?: boolean;
-            from?: { emailAddress?: { name?: string; address?: string } };
-            toRecipients?: Array<{
-              emailAddress?: { name?: string; address?: string };
-            }>;
-            receivedDateTime?: string;
-            bodyPreview?: string;
-            body?: { contentType?: string; content?: string };
-            hasAttachments?: boolean;
-          }>;
-        };
         const normalizeText = (raw: string): string =>
           raw
             .replace(/\r\n/g, "\n")
@@ -884,7 +903,7 @@ export function createApiRouter(accountStore: AccountStore) {
             .replace(/\n{3,}/g, "\n\n")
             .trim();
 
-        const messages = (data.value ?? []).map((msg) => {
+        const messages = graphMessages.map((msg) => {
           const rawBody =
             msg.body?.contentType === "text" && msg.body?.content
               ? msg.body.content
@@ -924,43 +943,61 @@ export function createApiRouter(accountStore: AccountStore) {
     async (req: Request, res: Response) => {
       const { account, outlookAccessToken } = req as AuthenticatedRequest;
       try {
-        const now = new Date();
-        const start = new Date(now);
-        start.setHours(0, 0, 0, 0);
-        const end = new Date(now);
-        end.setHours(23, 59, 59, 999);
+        const singaporeParts = new Intl.DateTimeFormat("en-US", {
+          timeZone: "Asia/Singapore",
+          year: "numeric",
+          month: "numeric",
+        }).formatToParts(new Date());
+        const year = Number(
+          singaporeParts.find((part) => part.type === "year")?.value,
+        );
+        const month =
+          Number(
+            singaporeParts.find((part) => part.type === "month")?.value,
+          ) - 1;
+        const start = new Date(Date.UTC(year, month, -6, -8));
+        const end = new Date(Date.UTC(year, month + 1, 8, -8));
 
         const params = new URLSearchParams({
           startDateTime: start.toISOString(),
           endDateTime: end.toISOString(),
           $select: "id,subject,start,end,location,organizer",
           $orderby: "start/dateTime",
-          $top: "10",
+          $top: "100",
         });
 
-        const graphRes = await fetch(
-          `https://graph.microsoft.com/v1.0/me/calendarView?${params.toString()}`,
-          {
-            headers: { Authorization: `Bearer ${outlookAccessToken}` },
-          },
-        );
-        if (!graphRes.ok) {
-          res.status(graphRes.status).json({
-            error: "Microsoft Graph refused calendar read request.",
-          });
-          return;
-        }
-        const data = (await graphRes.json()) as {
-          value?: Array<{
-            id: string;
-            subject?: string;
-            start?: { dateTime?: string };
-            end?: { dateTime?: string };
-            location?: { displayName?: string };
-            organizer?: { emailAddress?: { name?: string; address?: string } };
-          }>;
+        type GraphEvent = {
+          id: string;
+          subject?: string;
+          start?: { dateTime?: string };
+          end?: { dateTime?: string };
+          location?: { displayName?: string };
+          organizer?: { emailAddress?: { name?: string; address?: string } };
         };
-        const events = (data.value ?? []).map((evt) => ({
+        let nextUrl: string | undefined =
+          `https://graph.microsoft.com/v1.0/me/calendarView?${params.toString()}`;
+        const graphEvents: GraphEvent[] = [];
+        while (nextUrl) {
+          const graphRes = await fetch(nextUrl, {
+            headers: {
+              Authorization: `Bearer ${outlookAccessToken}`,
+              Prefer: 'outlook.timezone="Singapore Standard Time"',
+            },
+          });
+          if (!graphRes.ok) {
+            res.status(graphRes.status).json({
+              error: "Microsoft Graph refused calendar read request.",
+            });
+            return;
+          }
+          const data = (await graphRes.json()) as {
+            value?: GraphEvent[];
+            "@odata.nextLink"?: string;
+          };
+          graphEvents.push(...(data.value ?? []));
+          nextUrl = data["@odata.nextLink"];
+        }
+        const events = graphEvents.map((evt) => ({
           id: evt.id,
           title: evt.subject || "Calendar Event",
           start: evt.start?.dateTime || "",
@@ -1006,6 +1043,7 @@ export function createApiRouter(accountStore: AccountStore) {
 async function startServer() {
   const accountStore = new AccountStore();
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
   app.use(createApiRouter(accountStore));
 
@@ -1032,7 +1070,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`FollowUp AI server listening on http://0.0.0.0:${PORT}`);
+    console.log(`FollowUp AI server listening on http://localhost:${PORT}`);
   });
 }
 

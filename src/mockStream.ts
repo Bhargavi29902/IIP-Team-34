@@ -12,9 +12,6 @@ export const STEP_TIMINGS_MS = {
 } as const;
 
 export const SLOW_THRESHOLD_MS = 8000;
-export const OUTLOOK_TOTAL_MESSAGES = 9;
-export const TEAMS_TOTAL_MESSAGES = 5;
-export const TOTAL_TASKS_FOUND = 6;
 
 export type WaitingStepId = "understand" | "scan" | "mask" | "rank" | "write";
 export type StepStatus = "pending" | "active" | "done";
@@ -68,7 +65,7 @@ export interface AskStreamClient {
 
 const STEP_LABELS: Record<WaitingStepId, string> = {
   understand: "Understood your question",
-  scan: "Checked Outlook and Teams",
+  scan: "Checked Outlook and tasks",
   mask: "Masked personal details",
   rank: "Ranked tasks by priority",
   write: "Writing your answer",
@@ -76,7 +73,7 @@ const STEP_LABELS: Record<WaitingStepId, string> = {
 
 const STATUS_LINES: Record<WaitingStepId, string> = {
   understand: "Understanding your question...",
-  scan: "Scanning Outlook and Teams...",
+  scan: "Scanning Outlook and tasks...",
   mask: "Masking personal details...",
   rank: "Ranking by priority...",
   write: "Writing your answer...",
@@ -184,15 +181,13 @@ export class MockAskStreamClient implements AskStreamClient {
     const expectedAnswerType = inferExpectedAnswerType(question);
     const outlookTargetCount = context.liveMailbox?.isLive
       ? context.liveMailbox.outlookCount
-      : OUTLOOK_TOTAL_MESSAGES;
-    const totalVisibleTasks =
-      context.role === "Manager"
-        ? Math.min(TOTAL_TASKS_FOUND, context.tasks.filter((t) => !t.dismissed).length || TOTAL_TASKS_FOUND)
-        : Math.max(
-            1,
-            context.tasks.filter((t) => t.owner === context.staffUserName && !t.dismissed).length,
-          );
-    const totalMessages = outlookTargetCount + TEAMS_TOTAL_MESSAGES;
+      : 0;
+    const totalVisibleTasks = context.tasks.filter(
+      (task) =>
+        !task.dismissed &&
+        (context.role === "Manager" || task.owner === context.staffUserName),
+    ).length;
+    const totalMessages = outlookTargetCount;
 
     const state: StreamProgressSnapshot = {
       statusLine: STATUS_LINES.understand,
@@ -263,8 +258,8 @@ export class MockAskStreamClient implements AskStreamClient {
           return;
         }
 
-        // Tick Outlook 0 -> outlookTargetCount and Teams 0 -> 5 + Tasks found 0 -> totalVisibleTasks
-        const tickCount = Math.max(4, Math.min(9, outlookTargetCount || 5));
+        // Progress counts reflect only messages and tasks present in the request context.
+        const tickCount = Math.max(1, Math.min(9, outlookTargetCount));
         const tickStepMs = Math.max(85, Math.floor((tScan - 120) / tickCount));
         for (let i = 1; i <= tickCount; i += 1) {
           registerTimer(() => {
@@ -272,10 +267,8 @@ export class MockAskStreamClient implements AskStreamClient {
               outlookTargetCount,
               Math.round((i / tickCount) * outlookTargetCount),
             );
-            state.teamsCount = Math.min(
-              TEAMS_TOTAL_MESSAGES,
-              Math.round((i / tickCount) * TEAMS_TOTAL_MESSAGES),
-            );
+            state.teamsCount = 0;
+            state.teamsDone = true;
             state.tasksFound = Math.min(
               totalVisibleTasks,
               Math.ceil((i / tickCount) * totalVisibleTasks),
@@ -287,9 +280,6 @@ export class MockAskStreamClient implements AskStreamClient {
             if (state.outlookCount >= outlookTargetCount) {
               state.outlookDone = true;
             }
-            if (state.teamsCount >= TEAMS_TOTAL_MESSAGES) {
-              state.teamsDone = true;
-            }
             emitProgress();
           }, i * tickStepMs);
         }
@@ -297,7 +287,7 @@ export class MockAskStreamClient implements AskStreamClient {
         // Step 2 -> Step 3: Mask personal details
         registerTimer(() => {
           state.outlookCount = outlookTargetCount;
-          state.teamsCount = TEAMS_TOTAL_MESSAGES;
+          state.teamsCount = 0;
           state.outlookDone = true;
           state.teamsDone = true;
           state.tasksFound = totalVisibleTasks;

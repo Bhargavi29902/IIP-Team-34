@@ -1,4 +1,4 @@
-import { Check, Clock, Mail, MessageSquare, Shield, Square } from "lucide-react";
+import { Check, Clock, Mail, Shield, Square } from "lucide-react";
 import type { StreamProgressSnapshot } from "../../mockStream";
 
 interface WaitingStateProps {
@@ -12,7 +12,7 @@ export function WaitingState({
   ghostTaskTitles,
   onStop,
 }: WaitingStateProps) {
-  const skeletonRows = Math.max(2, Math.min(4, snapshot.maxTasksForPreview || 3));
+  const skeletonRows = Math.min(4, snapshot.maxTasksForPreview);
 
   return (
     <div className="ask-waiting-wrap" role="region" aria-label="Ask AI working">
@@ -110,17 +110,6 @@ export function WaitingState({
               )}
             </div>
 
-            <div className={`ask-scan-chip ${snapshot.teamsDone ? "done" : "scanning"}`}>
-              <span className="ask-chip-sweep" />
-              <MessageSquare size={12} />
-              <span>Teams</span>
-              <strong>{snapshot.teamsCount}</strong>
-              {snapshot.teamsDone && (
-                <span className="ask-chip-done-check">
-                  <Check size={10} strokeWidth={3} />
-                </span>
-              )}
-            </div>
           </div>
 
           <div className="ask-tasks-found">
