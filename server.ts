@@ -1,25 +1,15 @@
+import "dotenv/config";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import dotenv from "dotenv";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
-import {
-  AccountStore,
-  isValidAccountRole,
-  normalizeGraphEmail,
-  toPublicAccount,
-  type AccountRecord,
-  type OAuthAuthority,
-} from "./server/accountStore.ts";
-
-dotenv.config({ path: [".env.local", ".env"], quiet: true });
 
 interface PendingOAuthState {
   createdAt: number;
   codeVerifier: string;
   redirectUri: string;
-  authority: OAuthAuthority;
+  authority: "common" | "consumers" | "organizations";
 }
 
 interface OutlookUserProfile {
@@ -27,14 +17,15 @@ interface OutlookUserProfile {
   email: string;
 }
 
-interface AuthenticatedRequest extends Request {
-  authToken: string;
-  account: AccountRecord;
-  outlookAccessToken?: string;
+interface OutlookSession {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number;
+  authority: "common" | "consumers" | "organizations";
+  user: OutlookUserProfile;
 }
 
 const PORT = Number(process.env.PORT) || 3000;
-const DEMO_MFA_CODE = "246810";
 const STATE_TTL_MS = 10 * 60 * 1000;
 const OUTLOOK_SCOPES = [
   "openid",
@@ -46,15 +37,14 @@ const OUTLOOK_SCOPES = [
   "Calendars.Read",
 ].join(" ");
 
-const OUTLOOK_SESSION_COOKIE = "followup_outlook_session";
+const pendingStates = new Map<string, PendingOAuthState>();
+const sessions = new Map<string, OutlookSession>();
 
 function getOAuthConfig() {
   const clientId = (process.env.MICROSOFT_CLIENT_ID || "").trim();
   const clientSecret = (process.env.MICROSOFT_CLIENT_SECRET || "").trim();
-  const rawTenant = (process.env.MICROSOFT_TENANT_ID || "common")
-    .trim()
-    .toLowerCase();
-  const tenantId: OAuthAuthority =
+  const rawTenant = (process.env.MICROSOFT_TENANT_ID || "common").trim().toLowerCase();
+  const tenantId =
     rawTenant === "common" ||
     rawTenant === "organizations" ||
     rawTenant === "consumers"
@@ -75,6 +65,15 @@ function getOAuthConfig() {
     redirectUri,
     configured: Boolean(clientId && clientSecret),
   };
+}
+
+function purgeExpiredStates() {
+  const now = Date.now();
+  for (const [key, entry] of pendingStates.entries()) {
+    if (now - entry.createdAt > STATE_TTL_MS) {
+      pendingStates.delete(key);
+    }
+  }
 }
 
 function safeJsonForScript(payload: unknown): string {
@@ -136,6 +135,8 @@ function renderPopupCallbackHtml(
 </html>`;
 }
 
+const OUTLOOK_SESSION_COOKIE = "followup_outlook_session";
+
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   if (!cookieHeader) return {};
   const result: Record<string, string> = {};
@@ -193,204 +194,104 @@ function extractBearerToken(req: Request): string | null {
   return null;
 }
 
-function decodeIdTokenClaims(idToken?: string): {
-  email?: string;
-  name?: string;
-  oid?: string;
-} {
-  if (!idToken) return {};
+async function getValidSession(req: Request): Promise<OutlookSession | null> {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const session = sessions.get(token);
+  if (!session) return null;
+
+  if (Date.now() < session.expiresAt - 60_000) {
+    return session;
+  }
+
+  if (!session.refreshToken) {
+    sessions.delete(token);
+    return null;
+  }
+
+  const { clientId, clientSecret } = getOAuthConfig();
+  if (!clientId || !clientSecret) return null;
+
   try {
-    const parts = idToken.split(".");
-    if (parts.length < 2) return {};
-    const payload = JSON.parse(
-      Buffer.from(parts[1], "base64url").toString("utf8"),
-    ) as {
-      email?: string;
-      preferred_username?: string;
-      upn?: string;
-      name?: string;
-      oid?: string;
-      sub?: string;
-    };
-    const normalizedEmail = normalizeGraphEmail({
-      mail: payload.email,
-      userPrincipalName: payload.preferred_username || payload.upn,
+    const body = new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: "refresh_token",
+      refresh_token: session.refreshToken,
+      scope: OUTLOOK_SCOPES,
     });
-    return {
-      email: normalizedEmail || undefined,
-      name: typeof payload.name === "string" ? payload.name : undefined,
-      oid:
-        typeof payload.oid === "string"
-          ? payload.oid
-          : typeof payload.sub === "string"
-            ? payload.sub
-            : undefined,
+    const tokenRes = await fetch(
+      `https://login.microsoftonline.com/${session.authority}/oauth2/v2.0/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      },
+    );
+    if (!tokenRes.ok) {
+      sessions.delete(token);
+      return null;
+    }
+    const tokenJson = (await tokenRes.json()) as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
     };
+    session.accessToken = tokenJson.access_token;
+    if (tokenJson.refresh_token) {
+      session.refreshToken = tokenJson.refresh_token;
+    }
+    session.expiresAt = Date.now() + (tokenJson.expires_in ?? 3600) * 1000;
+    return session;
   } catch {
-    return {};
+    return null;
   }
 }
 
-export function createApiRouter(accountStore: AccountStore) {
-  const router = express.Router();
-  const pendingStates = new Map<string, PendingOAuthState>();
-
-  function purgeExpiredStates() {
-    const now = Date.now();
-    for (const [key, entry] of pendingStates.entries()) {
-      if (now - entry.createdAt > STATE_TTL_MS) {
-        pendingStates.delete(key);
+function requireOutlookSession(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  getValidSession(req)
+    .then((session) => {
+      if (!session) {
+        res.status(401).json({ error: "Outlook session missing or expired." });
+        return;
       }
-    }
-  }
+      (req as Request & { outlookSession: OutlookSession }).outlookSession = session;
+      next();
+    })
+    .catch(() => {
+      res.status(401).json({ error: "Unable to verify Outlook session." });
+    });
+}
 
-  function resolveSessionAccount(req: Request): {
-    token: string;
-    account: AccountRecord;
-  } | null {
-    const token = extractBearerToken(req);
-    if (!token) return null;
-    const found = accountStore.getSessionByToken(token);
-    if (!found) return null;
-    return { token, account: found.account };
-  }
-
-  async function ensureValidOutlookAccessToken(
-    account: AccountRecord,
-  ): Promise<{ account: AccountRecord; accessToken: string | null }> {
-    if (
-      account.outlookAccessToken &&
-      account.outlookTokenExpiresAt &&
-      Date.now() < account.outlookTokenExpiresAt - 60_000
-    ) {
-      return { account, accessToken: account.outlookAccessToken };
-    }
-
-    if (!account.outlookRefreshToken) {
-      if (account.outlookAccessToken) {
-        const cleared =
-          accountStore.updateOutlookTokens(account.id, {
-            accessToken: null,
-            tokenExpiresAt: null,
-          }) || account;
-        return { account: cleared, accessToken: null };
-      }
-      return { account, accessToken: null };
-    }
-
-    const { clientId, clientSecret } = getOAuthConfig();
-    if (!clientId || !clientSecret) {
-      return { account, accessToken: null };
-    }
-
-    try {
-      const body = new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        grant_type: "refresh_token",
-        refresh_token: account.outlookRefreshToken,
-        scope: OUTLOOK_SCOPES,
-      });
-      const tokenRes = await fetch(
-        `https://login.microsoftonline.com/${account.authority}/oauth2/v2.0/token`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body,
-        },
-      );
-      if (!tokenRes.ok) {
-        const cleared =
-          accountStore.updateOutlookTokens(account.id, {
-            accessToken: null,
-            tokenExpiresAt: null,
-          }) || account;
-        return { account: cleared, accessToken: null };
-      }
-      const tokenJson = (await tokenRes.json()) as {
-        access_token: string;
-        refresh_token?: string;
-        expires_in?: number;
-      };
-      const expiresAt = Date.now() + (tokenJson.expires_in ?? 3600) * 1000;
-      const updated =
-        accountStore.updateOutlookTokens(account.id, {
-          accessToken: tokenJson.access_token,
-          refreshToken: tokenJson.refresh_token,
-          tokenExpiresAt: expiresAt,
-        }) || account;
-      return { account: updated, accessToken: tokenJson.access_token };
-    } catch {
-      return { account, accessToken: null };
-    }
-  }
-
-  function requireAccountSession(
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ): void {
-    const resolved = resolveSessionAccount(req);
-    if (!resolved) {
-      res.status(401).json({ error: "Account session missing or expired." });
-      return;
-    }
-    const authReq = req as AuthenticatedRequest;
-    authReq.authToken = resolved.token;
-    authReq.account = resolved.account;
-    next();
-  }
-
-  function requireOutlookSession(
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ): void {
-    const resolved = resolveSessionAccount(req);
-    if (!resolved) {
-      res.status(401).json({ error: "Outlook session missing or expired." });
-      return;
-    }
-    ensureValidOutlookAccessToken(resolved.account)
-      .then(({ account, accessToken }) => {
-        if (!accessToken) {
-          res
-            .status(401)
-            .json({ error: "Outlook authorization missing or expired." });
-          return;
-        }
-        const authReq = req as AuthenticatedRequest;
-        authReq.authToken = resolved.token;
-        authReq.account = account;
-        authReq.outlookAccessToken = accessToken;
-        next();
-      })
-      .catch(() => {
-        res.status(401).json({ error: "Unable to verify Outlook session." });
-      });
-  }
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: "64kb" }));
 
   // 1. Construct real Microsoft OAuth authorization URL
-  router.get("/api/auth/outlook/url", (req: Request, res: Response) => {
+  app.get("/api/auth/outlook/url", (req: Request, res: Response) => {
     purgeExpiredStates();
     const { clientId, tenantId, redirectUri, configured } = getOAuthConfig();
     const requestedAuthority =
       typeof req.query.authority === "string"
         ? req.query.authority.trim().toLowerCase()
         : "";
-    const authority: OAuthAuthority =
+    const authority: "common" | "consumers" | "organizations" =
       requestedAuthority === "consumers" ||
       requestedAuthority === "organizations" ||
       requestedAuthority === "common"
         ? requestedAuthority
-        : tenantId;
+        : (tenantId as "common" | "consumers" | "organizations");
 
     if (!configured) {
       res.json({
         configured: false,
         redirectUri,
         message:
-          "Microsoft OAuth credentials are not configured yet. Add MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET in .env.local (or AI Studio Secrets).",
+          "Microsoft OAuth credentials are not configured yet. Add MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET in AI Studio Secrets.",
       });
       return;
     }
@@ -430,11 +331,10 @@ export function createApiRouter(accountStore: AccountStore) {
     });
   });
 
-  // 2. Microsoft OAuth callback route -> bridges Outlook OAuth into persistent email-linked Account
+  // 2. Microsoft OAuth callback route (handles trailing slash variations)
   const callbackHandler = async (req: Request, res: Response) => {
     purgeExpiredStates();
-    const errorParam =
-      typeof req.query.error === "string" ? req.query.error : "";
+    const errorParam = typeof req.query.error === "string" ? req.query.error : "";
     const errorDesc =
       typeof req.query.error_description === "string"
         ? req.query.error_description
@@ -559,18 +459,16 @@ export function createApiRouter(accountStore: AccountStore) {
       const tokenData = (await tokenRes.json()) as {
         access_token: string;
         refresh_token?: string;
-        id_token?: string;
         expires_in?: number;
       };
 
-      const idClaims = decodeIdTokenClaims(tokenData.id_token);
-      let resolvedEmail: string | null = idClaims.email || null;
-      let displayName: string | null = idClaims.name || null;
-      let microsoftId: string | null = idClaims.oid || null;
-      let jobTitle: string | null = null;
+      let userProfile: OutlookUserProfile = {
+        name: "Microsoft User",
+        email: "Signed in with Outlook",
+      };
 
       const meRes = await fetch(
-        "https://graph.microsoft.com/v1.0/me?$select=id,displayName,mail,otherMails,userPrincipalName,jobTitle",
+        "https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName",
         {
           headers: { Authorization: `Bearer ${tokenData.access_token}` },
         },
@@ -578,61 +476,24 @@ export function createApiRouter(accountStore: AccountStore) {
 
       if (meRes.ok) {
         const me = (await meRes.json()) as {
-          id?: string;
           displayName?: string;
           mail?: string;
-          otherMails?: string[];
           userPrincipalName?: string;
-          jobTitle?: string;
         };
-        const graphEmail = normalizeGraphEmail({
-          mail: me.mail,
-          otherMails: me.otherMails,
-          userPrincipalName: me.userPrincipalName,
-        });
-        if (graphEmail) resolvedEmail = graphEmail;
-        if (me.displayName && me.displayName.trim()) {
-          displayName = me.displayName.trim();
-        }
-        if (me.id) microsoftId = me.id;
-        if (me.jobTitle) jobTitle = me.jobTitle;
+        userProfile = {
+          name: me.displayName || "Microsoft User",
+          email: me.mail || me.userPrincipalName || "Signed in with Outlook",
+        };
       }
 
-      if (!resolvedEmail) {
-        res
-          .status(400)
-          .send(
-            renderPopupCallbackHtml(
-              {
-                type: "OAUTH_AUTH_ERROR",
-                error:
-                  "Microsoft did not return an email address for this account.",
-              },
-              "Email address unavailable",
-              "FollowUp AI requires an email-linked Microsoft/Outlook account to create your workspace.",
-            ),
-          );
-        return;
-      }
-
-      const tokenExpiresAt = Date.now() + (tokenData.expires_in ?? 3600) * 1000;
-      const { account, isNewAccount } = accountStore.upsertOutlookAccount({
-        email: resolvedEmail,
-        displayName,
-        microsoftId,
-        jobTitle,
-        authority: pending.authority,
+      const sessionToken = crypto.randomBytes(32).toString("hex");
+      sessions.set(sessionToken, {
         accessToken: tokenData.access_token,
         refreshToken: tokenData.refresh_token,
-        tokenExpiresAt,
+        expiresAt: Date.now() + (tokenData.expires_in ?? 3600) * 1000,
+        authority: pending.authority,
+        user: userProfile,
       });
-
-      const sessionToken = accountStore.createSession(account.id);
-      const userProfile: OutlookUserProfile = {
-        name: account.displayName,
-        email: account.email,
-      };
-      const publicAccount = toPublicAccount(account);
 
       setSessionCookie(req, res, sessionToken);
       res.send(
@@ -641,11 +502,9 @@ export function createApiRouter(accountStore: AccountStore) {
             type: "OAUTH_AUTH_SUCCESS",
             sessionToken,
             user: userProfile,
-            account: publicAccount,
-            isNewAccount,
           },
-          isNewAccount ? "FollowUp AI account created" : "Signed in with Outlook",
-          `Signed in as ${account.displayName} (${account.email}). Returning to FollowUp AI...`,
+          "Outlook authorized",
+          "Authentication successful. Returning to FollowUp AI...",
         ),
       );
     } catch {
@@ -664,194 +523,44 @@ export function createApiRouter(accountStore: AccountStore) {
     }
   };
 
-  router.get(["/auth/callback", "/auth/callback/"], callbackHandler);
+  app.get(["/auth/callback", "/auth/callback/"], callbackHandler);
 
-  // 3. Account Auth & Profile API
-  router.get("/api/auth/me", async (req: Request, res: Response) => {
-    const { configured: oauthConfigured } = getOAuthConfig();
-    const resolved = resolveSessionAccount(req);
-    if (!resolved) {
-      res.json({
-        authenticated: false,
-        outlookConnected: false,
-        oauthConfigured,
-      });
-      return;
-    }
-
-    const { account, accessToken } = await ensureValidOutlookAccessToken(
-      resolved.account,
-    );
-    res.json({
-      authenticated: true,
-      outlookConnected: Boolean(accessToken),
-      oauthConfigured,
-      account: toPublicAccount(account),
-      user: {
-        name: account.displayName,
-        email: account.email,
-      },
-    });
-  });
-
-  router.post("/api/auth/demo-login", async (req: Request, res: Response) => {
-    const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
-    const requestedEmail =
-      typeof req.body?.email === "string" && req.body.email.includes("@")
-        ? req.body.email.trim().toLowerCase()
-        : "priya.n.cla@outlook.com";
-
-    if (code !== DEMO_MFA_CODE) {
-      res.status(401).json({
-        error: "Incorrect verification code. Try again (demo code: 246810).",
-      });
-      return;
-    }
-
-    const { account: initialAccount, isNewAccount } =
-      accountStore.upsertDemoAccount(requestedEmail);
-    const sessionToken = accountStore.createSession(initialAccount.id);
-    const { account, accessToken } =
-      await ensureValidOutlookAccessToken(initialAccount);
-
-    setSessionCookie(req, res, sessionToken);
-    res.json({
-      authenticated: true,
-      sessionToken,
-      isNewAccount,
-      outlookConnected: Boolean(accessToken),
-      account: toPublicAccount(account),
-      user: {
-        name: account.displayName,
-        email: account.email,
-      },
-    });
-  });
-
-  router.post("/api/auth/logout", (req: Request, res: Response) => {
+  // 3. Authenticated Outlook status, session cookie binding, messages, calendar, and disconnect routes
+  app.post("/api/outlook/session", (req: Request, res: Response) => {
     const token = extractBearerToken(req);
-    if (token) {
-      accountStore.deleteSessionByToken(token);
-    }
-    clearSessionCookie(req, res);
-    res.json({ loggedOut: true });
-  });
-
-  router.patch(
-    "/api/account/profile",
-    requireAccountSession,
-    (req: Request, res: Response) => {
-      const authReq = req as AuthenticatedRequest;
-      const displayName =
-        typeof req.body?.name === "string" ? req.body.name : undefined;
-      const role = isValidAccountRole(req.body?.role)
-        ? req.body.role
-        : undefined;
-
-      const updated = accountStore.updateAccountProfile(authReq.account.id, {
-        displayName,
-        role,
-      });
-      if (!updated) {
-        res.status(404).json({ error: "Account not found." });
-        return;
-      }
-      res.json({
-        account: toPublicAccount(updated),
-        user: {
-          name: updated.displayName,
-          email: updated.email,
-        },
-      });
-    },
-  );
-
-  router.get(
-    "/api/account/workspace",
-    requireAccountSession,
-    (req: Request, res: Response) => {
-      const authReq = req as AuthenticatedRequest;
-      const workspace = accountStore.getWorkspaceState(authReq.account.id);
-      res.json({
-        email: authReq.account.email,
-        accountId: authReq.account.id,
-        workspace,
-      });
-    },
-  );
-
-  router.put(
-    "/api/account/workspace",
-    requireAccountSession,
-    (req: Request, res: Response) => {
-      const authReq = req as AuthenticatedRequest;
-      const workspace = req.body?.workspace;
-      if (!workspace || typeof workspace !== "object" || Array.isArray(workspace)) {
-        res.status(400).json({ error: "Invalid workspace state payload." });
-        return;
-      }
-      accountStore.saveWorkspaceState(
-        authReq.account.id,
-        workspace as Record<string, unknown>,
-      );
-      res.json({ saved: true, email: authReq.account.email });
-    },
-  );
-
-  // 4. Existing Outlook session, status, live mail, calendar, and disconnect routes
-  router.post("/api/outlook/session", async (req: Request, res: Response) => {
-    const resolved = resolveSessionAccount(req);
-    if (!resolved) {
+    if (!token || !sessions.has(token)) {
       res.status(401).json({ error: "Outlook session missing or expired." });
       return;
     }
-    setSessionCookie(req, res, resolved.token);
-    const { account, accessToken } = await ensureValidOutlookAccessToken(
-      resolved.account,
-    );
-    res.json({
-      connected: Boolean(accessToken),
-      authenticated: true,
-      user: {
-        name: account.displayName,
-        email: account.email,
-      },
-      account: toPublicAccount(account),
-    });
+    setSessionCookie(req, res, token);
+    const session = sessions.get(token)!;
+    res.json({ connected: true, user: session.user });
   });
 
-  router.get("/api/outlook/status", (req: Request, res: Response) => {
-    const resolved = resolveSessionAccount(req);
-    if (!resolved) {
-      res.json({ connected: false, authenticated: false });
-      return;
-    }
-    ensureValidOutlookAccessToken(resolved.account)
-      .then(({ account, accessToken }) => {
-        res.json({
-          connected: Boolean(accessToken),
-          authenticated: true,
-          user: {
-            name: account.displayName,
-            email: account.email,
-          },
-          account: toPublicAccount(account),
-        });
+  app.get("/api/outlook/status", (req: Request, res: Response) => {
+    getValidSession(req)
+      .then((session) => {
+        if (!session) {
+          res.json({ connected: false });
+          return;
+        }
+        res.json({ connected: true, user: session.user });
       })
-      .catch(() => res.json({ connected: false, authenticated: false }));
+      .catch(() => res.json({ connected: false }));
   });
 
-  router.get(
+  app.get(
     "/api/outlook/messages",
     requireOutlookSession,
     async (req: Request, res: Response) => {
-      const { outlookAccessToken } = req as AuthenticatedRequest;
+      const session = (req as Request & { outlookSession: OutlookSession })
+        .outlookSession;
       try {
         const graphRes = await fetch(
           "https://graph.microsoft.com/v1.0/me/messages?$top=15&$orderby=receivedDateTime desc&$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview,body,hasAttachments,isRead",
           {
             headers: {
-              Authorization: `Bearer ${outlookAccessToken}`,
+              Authorization: `Bearer ${session.accessToken}`,
               Prefer: 'outlook.body-content-type="text"',
             },
           },
@@ -891,15 +600,10 @@ export function createApiRouter(accountStore: AccountStore) {
               : msg.bodyPreview || "";
           return {
             id: msg.id,
-            sender:
-              msg.from?.emailAddress?.name ||
-              msg.from?.emailAddress?.address ||
-              "Unknown sender",
+            sender: msg.from?.emailAddress?.name || msg.from?.emailAddress?.address || "Unknown sender",
             address: msg.from?.emailAddress?.address || "",
             toRecipients: (msg.toRecipients ?? [])
-              .map(
-                (r) => r.emailAddress?.name || r.emailAddress?.address || "",
-              )
+              .map((r) => r.emailAddress?.name || r.emailAddress?.address || "")
               .filter(Boolean),
             subject: msg.subject || "(No subject)",
             receivedAt: msg.receivedDateTime || "",
@@ -918,11 +622,12 @@ export function createApiRouter(accountStore: AccountStore) {
     },
   );
 
-  router.get(
+  app.get(
     "/api/outlook/calendar",
     requireOutlookSession,
     async (req: Request, res: Response) => {
-      const { account, outlookAccessToken } = req as AuthenticatedRequest;
+      const session = (req as Request & { outlookSession: OutlookSession })
+        .outlookSession;
       try {
         const now = new Date();
         const start = new Date(now);
@@ -941,7 +646,7 @@ export function createApiRouter(accountStore: AccountStore) {
         const graphRes = await fetch(
           `https://graph.microsoft.com/v1.0/me/calendarView?${params.toString()}`,
           {
-            headers: { Authorization: `Bearer ${outlookAccessToken}` },
+            headers: { Authorization: `Bearer ${session.accessToken}` },
           },
         );
         if (!graphRes.ok) {
@@ -969,7 +674,7 @@ export function createApiRouter(accountStore: AccountStore) {
           organizer:
             evt.organizer?.emailAddress?.name ||
             evt.organizer?.emailAddress?.address ||
-            account.displayName,
+            session.user.name,
         }));
         res.json({ events });
       } catch {
@@ -980,34 +685,14 @@ export function createApiRouter(accountStore: AccountStore) {
     },
   );
 
-  router.post("/api/outlook/disconnect", (req: Request, res: Response) => {
-    const resolved = resolveSessionAccount(req);
-    const fullLogout = req.query.logout === "true";
-
-    if (resolved) {
-      accountStore.updateOutlookTokens(resolved.account.id, {
-        accessToken: null,
-        tokenExpiresAt: null,
-      });
-      if (fullLogout) {
-        accountStore.deleteSessionByToken(resolved.token);
-        clearSessionCookie(req, res);
-      }
-    } else {
-      clearSessionCookie(req, res);
+  app.post("/api/outlook/disconnect", (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      sessions.delete(token);
     }
-
+    clearSessionCookie(req, res);
     res.json({ disconnected: true });
   });
-
-  return router;
-}
-
-async function startServer() {
-  const accountStore = new AccountStore();
-  const app = express();
-  app.use(express.json({ limit: "1mb" }));
-  app.use(createApiRouter(accountStore));
 
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === "production";
@@ -1036,11 +721,4 @@ async function startServer() {
   });
 }
 
-const isDirectRun =
-  process.argv[1] &&
-  path.resolve(process.argv[1]).toLowerCase() ===
-    path.resolve(process.cwd(), "server.ts").toLowerCase();
-
-if (isDirectRun) {
-  void startServer();
-}
+startServer();

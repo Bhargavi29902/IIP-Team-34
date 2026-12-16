@@ -323,15 +323,10 @@ export function mapLiveOutlookMessagesToAskTasks(
       /(?:please|could you|can you|need you to|action required|review|prepare|send|submit|confirm|reply)[^.!?\n]{0,70}/i,
     );
 
-    const ownerFirstName =
-      (authorizedUser?.name || PRIYA_DEFAULT_MAILBOX_USER.name)
-        .trim()
-        .split(/\s+/)[0] || "Priya";
-
     return {
       id: `outlook-live-${rawMsg?.id || idx}`,
       title: email.subject || `Email from ${email.sender}`,
-      owner: ownerFirstName,
+      owner: "Priya",
       source: "Outlook",
       dueDate,
       dueTone,
@@ -339,10 +334,7 @@ export function mapLiveOutlookMessagesToAskTasks(
       confidence: email.confidence,
       sourceQuote: `From ${email.sender} (${email.address || "Outlook"}): ${bodyRaw.slice(0, 260)}`,
       triggerPhrase: triggerMatch ? triggerMatch[0].trim() : email.subject,
-      engagement:
-        email.project !== "Inbox"
-          ? email.project
-          : `${ownerFirstName}'s Outlook`,
+      engagement: email.project !== "Inbox" ? email.project : "Priya's Outlook",
     };
   });
 }
