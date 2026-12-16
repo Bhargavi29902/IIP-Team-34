@@ -12,7 +12,7 @@ export type AskTaskStatus =
 export interface AskTask {
   id: string;
   title: string;
-  owner: "Priya" | "Rahul" | "Meera" | "Arun";
+  owner: string;
   source: TaskSource;
   dueDate: string;
   dueTone: TaskDueTone;

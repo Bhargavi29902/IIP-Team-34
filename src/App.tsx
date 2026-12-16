@@ -4,13 +4,19 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url"
 import { AskAI } from "./pages/AskAI"
 import {
   disconnectOutlookSession,
+  fetchAccountWorkspace,
+  fetchCurrentAccountSession,
   fetchLiveOutlookCalendar,
-  fetchOutlookConnectionStatus,
   fetchLiveOutlookMessagesWithStatus,
   getInMemoryOutlookSession,
+  loginWithDemoCode,
+  logoutAccountSession,
+  saveAccountWorkspace,
   setInMemoryOutlookSession,
   startOutlookOAuthPopup,
   syncOutlookCookieSession,
+  updateAccountProfileOnServer,
+  type LinkedAccount,
   type LiveOutlookEvent,
   type LiveOutlookMessage,
   type OutlookAuthorizedUser,
@@ -1608,16 +1614,98 @@ function Toggle({ on, setOn }: ToggleProps) {
 }
 
 function Login({
-  setPage,
   setModal,
+  oauthError,
+  onClearOAuthError,
+  onDemoAuthenticated,
 }: {
   setPage: (p: Page) => void
   setModal: (m: Modal) => void
+  oauthError?: string | null
+  onClearOAuthError?: () => void
+  onDemoAuthenticated: (payload: {
+    account: LinkedAccount
+    user: OutlookAuthorizedUser
+    outlookConnected: boolean
+    isNewAccount?: boolean
+  }) => void
 }) {
   const [error, setError] = useState(false)
   const [step, setStep] = useState<"signin" | "mfa" | "locked">("signin")
+  const [demoEmail, setDemoEmail] = useState("priya.n.cla@outlook.com")
   const [code, setCode] = useState("")
-  const [mfaError, setMfaError] = useState(false)
+  const [mfaError, setMfaError] = useState<string | null>(null)
+  const [verifyingDemo, setVerifyingDemo] = useState(false)
+  const [oauthState, setOauthState] = useState<
+    "idle" | "authorizing" | "not_configured" | "error"
+  >("idle")
+  const [oauthMessage, setOauthMessage] = useState("")
+  const [redirectUriHint, setRedirectUriHint] = useState("")
+
+  useEffect(() => {
+    if (oauthError) {
+      setOauthState("error")
+      setOauthMessage(
+        oauthError === "server_error"
+          ? "Microsoft returned server_error on /common. Click 'Sign in with Personal Outlook' below for @outlook.com / @hotmail.com accounts."
+          : oauthError,
+      )
+    }
+  }, [oauthError])
+
+  const handleOutlookLogin = async (
+    authority?: "common" | "consumers" | "organizations",
+  ) => {
+    setError(false)
+    onClearOAuthError?.()
+    setOauthState("authorizing")
+    setOauthMessage(
+      "Complete Microsoft sign-in in the popup window to link your Outlook account...",
+    )
+    const result = await startOutlookOAuthPopup(authority)
+    if (result.status === "opened") {
+      return
+    }
+    if (result.status === "not_configured") {
+      setOauthState("not_configured")
+      setRedirectUriHint(
+        result.redirectUri || `${window.location.origin}/auth/callback`,
+      )
+      setOauthMessage(
+        result.message ||
+          "Add MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET in .env.local to enable live Microsoft OAuth.",
+      )
+      return
+    }
+    setOauthState("error")
+    setOauthMessage(result.message || "Unable to open Microsoft sign-in popup.")
+  }
+
+  const handleDemoSubmit = async () => {
+    if (code.length !== 6 || verifyingDemo) return
+    const trimmedEmail = demoEmail.trim().toLowerCase()
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setMfaError("Enter a valid email address to link this workspace account.")
+      return
+    }
+    setVerifyingDemo(true)
+    setMfaError(null)
+    const res = await loginWithDemoCode(code, trimmedEmail)
+    setVerifyingDemo(false)
+    if (!res.ok || !res.account || !res.user) {
+      setMfaError(
+        res.error || "Incorrect code. Try again or request a new code.",
+      )
+      return
+    }
+    onDemoAuthenticated({
+      account: res.account,
+      user: res.user,
+      outlookConnected: res.outlookConnected,
+      isNewAccount: res.isNewAccount,
+    })
+  }
+
   return (
     <div className="login-page">
       <div className="login-aside">
@@ -1653,8 +1741,11 @@ function Login({
                 <Icon name="eye" />
               </span>
               <p>
-                <b>Status at a glance</b>
-                <small>See owners, holders and deadlines instantly</small>
+                <b>Email-linked accounts</b>
+                <small>
+                  Bridges your Outlook sign-in directly to a persistent
+                  workspace account
+                </small>
               </p>
             </div>
             <div>
@@ -1677,24 +1768,24 @@ function Login({
           <div className="mobile-mark">F</div>
           <span className="eyebrow navy">
             {step === "mfa"
-              ? "SECURITY VERIFICATION"
+              ? "OFFLINE DEMO WORKSPACE"
               : step === "locked"
                 ? "ACCOUNT SECURITY"
                 : "WELCOME TO FOLLOWUP AI"}
           </span>
           <h2>
             {step === "mfa"
-              ? "Enter your verification code"
+              ? "Sign in with Demo MFA"
               : step === "locked"
                 ? "Account temporarily locked"
-                : "Sign in to your workspace"}
+                : "Sign in with Outlook"}
           </h2>
           <p>
             {step === "mfa"
-              ? "Enter the 6-digit code from Microsoft Authenticator."
+              ? "Link or resume an email-backed account offline using the 6-digit demo verification code."
               : step === "locked"
                 ? "Too many unsuccessful attempts were detected. Try again in 14 minutes or contact IT support."
-                : "Use your CLA Microsoft account to continue."}
+                : "Authorize with Microsoft Outlook to create or open the FollowUp AI account linked to your email."}
           </p>
           {step === "locked" ? (
             <>
@@ -1715,73 +1806,175 @@ function Login({
           ) : step === "mfa" ? (
             <>
               <label className="mfa-field">
-                6-digit code
+                Account email
+                <input
+                  type="email"
+                  value={demoEmail}
+                  onChange={(e) => {
+                    setDemoEmail(e.target.value)
+                    setMfaError(null)
+                  }}
+                  placeholder="name@outlook.com"
+                  style={{
+                    letterSpacing: "normal",
+                    fontSize: "14px",
+                    textAlign: "left",
+                  }}
+                />
+              </label>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 6,
+                  flexWrap: "wrap",
+                  marginBottom: 10,
+                }}
+              >
+                {[
+                  ["Priya (Manager)", "priya.n.cla@outlook.com"],
+                  ["Jamie (Staff)", "jamie.tan@cla.com.sg"],
+                  ["David (Director)", "david.ong@cla.com.sg"],
+                ].map(([label, addr]) => (
+                  <button
+                    key={addr}
+                    type="button"
+                    className="ask-chip-btn"
+                    style={{ fontSize: 11, padding: "4px 9px" }}
+                    onClick={() => {
+                      setDemoEmail(addr)
+                      setMfaError(null)
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="mfa-field">
+                6-digit verification code
                 <input
                   inputMode="numeric"
                   maxLength={6}
                   value={code}
                   onChange={(e) => {
                     setCode(e.target.value.replace(/\D/g, ""))
-                    setMfaError(false)
+                    setMfaError(null)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && code.length === 6) {
+                      void handleDemoSubmit()
+                    }
                   }}
                   placeholder="000000"
                 />
-                {mfaError && (
-                  <small className="field-error">
-                    Incorrect code. Try again or request a new code.
-                  </small>
-                )}
+                {mfaError && <small className="field-error">{mfaError}</small>}
               </label>
               <small className="demo-code">Demo code: 246810</small>
               <Button
                 className="mfa-button"
-                disabled={code.length !== 6}
-                onClick={() =>
-                  code === "246810" ? setPage("dashboard") : setMfaError(true)
-                }
+                disabled={code.length !== 6 || verifyingDemo}
+                onClick={() => void handleDemoSubmit()}
               >
-                Verify and continue
+                {verifyingDemo ? "Signing in..." : "Verify and open account"}
               </Button>
-              <button className="text-link" onClick={() => setCode("")}>
-                Resend code
-              </button>
-              <button className="text-link" onClick={() => setStep("signin")}>
-                Use another account
+              <button
+                className="text-link"
+                onClick={() => {
+                  setStep("signin")
+                  setMfaError(null)
+                }}
+              >
+                Back to Microsoft Outlook sign-in
               </button>
             </>
           ) : (
             <>
-              {error && (
+              {(error || oauthState === "error") && (
                 <div className="alert error">
                   <Icon name="alert" />
                   <div>
-                    <b>We couldn't sign you in</b>
+                    <b>We couldn't complete Microsoft sign-in</b>
                     <span>
-                      Check your connection or try your Microsoft account again.
+                      {oauthState === "error" && oauthMessage
+                        ? oauthMessage
+                        : "Check your connection or try your Microsoft account again."}
                     </span>
                   </div>
                 </div>
               )}
-              <button className="microsoft-btn" onClick={() => setStep("mfa")}>
-                <span className="ms-grid">
+              {oauthState === "authorizing" && (
+                <div
+                  className="banner info"
+                  style={{ marginBottom: 12, textAlign: "left" }}
+                >
+                  <Icon name="clock" />
+                  <div>
+                    <b>Waiting for Microsoft Outlook</b>
+                    <span>{oauthMessage}</span>
+                  </div>
+                </div>
+              )}
+              {oauthState === "not_configured" && (
+                <div
+                  className="banner warning"
+                  style={{ marginBottom: 12, textAlign: "left" }}
+                >
+                  <Icon name="alert" />
+                  <div>
+                    <b>Microsoft OAuth credentials needed in .env.local</b>
+                    <span>
+                      Set <code>MICROSOFT_CLIENT_ID</code> and{" "}
+                      <code>MICROSOFT_CLIENT_SECRET</code> in{" "}
+                      <code>.env.local</code>, with Redirect URI{" "}
+                      <code>{redirectUriHint}</code> — or use Demo MFA below to
+                      test email-linked accounts right away.
+                    </span>
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                className="microsoft-btn"
+                aria-label="Sign in with Microsoft"
+                onClick={() => void handleOutlookLogin()}
+              >
+                <span className="ms-grid" aria-hidden="true">
                   <i />
                   <i />
                   <i />
                   <i />
                 </span>
-                Sign in with Microsoft
+                {oauthState === "authorizing"
+                  ? "Waiting for Microsoft popup..."
+                  : "Sign in with Microsoft"}
               </button>
-              <button className="text-link" onClick={() => setError(!error)}>
-                {error ? "Retry sign-in" : "Preview failed sign-in"}
+              <Button
+                kind="secondary"
+                className="mfa-button"
+                onClick={() => void handleOutlookLogin("consumers")}
+              >
+                Sign in with Personal Outlook (@outlook.com)
+              </Button>
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setOauthState("idle")
+                  setStep("mfa")
+                }}
+              >
+                Use offline Demo Workspace (MFA 246810)
               </button>
               <div className="secure-note">
-                <Icon name="lock" size={16} /> Single sign-on protected by
-                Microsoft Entra ID
+                <Icon name="lock" size={16} /> Linked directly to your email
+                account via Microsoft OAuth 2.0 + SQLite
               </div>
               <p className="legal">
                 By continuing, you agree to CLA's acceptable use and privacy
                 policies.
               </p>
+              <button className="text-link" onClick={() => setError(!error)}>
+                {error ? "Clear error preview" : "Preview failed sign-in"}
+              </button>
               <button className="text-link" onClick={() => setModal("session")}>
                 Preview session-expired state
               </button>
@@ -3827,8 +4020,8 @@ function Dashboard({
     <div>
       <PageHead
         title={`Good morning, ${
-          role === "Staff"
-            ? currentPerson.split(" ")[0]
+          currentPerson.trim()
+            ? currentPerson.trim().split(/\s+/)[0]
             : role === "Admin / IT"
               ? "Irene"
               : role === "Director / Associate Director"
@@ -12013,6 +12206,7 @@ function ModalView({
   taskData = tasks,
   targetTask,
   onTaskAction,
+  onLogout,
 }: {
   modal: Exclude<Modal, null>
   close: () => void
@@ -12025,6 +12219,7 @@ function ModalView({
     task: TaskRecord,
     newOwner?: string,
   ) => void
+  onLogout?: () => void
 }) {
   const [reason, setReason] = useState(""),
     [email, setEmail] = useState(""),
@@ -12481,7 +12676,11 @@ function ModalView({
       return
     if (modal === "session" || modal === "logout") {
       close()
-      nav("login")
+      if (onLogout) {
+        onLogout()
+      } else {
+        nav("login")
+      }
       return
     }
     if (modal === "meeting") {
@@ -12592,6 +12791,8 @@ function AppShell({
   setNotifications,
   onOpenTask,
   onOpenMeetingReminder,
+  activeAccount = null,
+  onRoleChange,
 }: {
   page: Page
   setPage: (p: Page) => void
@@ -12615,6 +12816,8 @@ function AppShell({
   setNotifications: React.Dispatch<React.SetStateAction<AppNotification[]>>
   onOpenTask: (taskId: number) => void
   onOpenMeetingReminder?: () => void
+  activeAccount?: LinkedAccount | null
+  onRoleChange?: (nextRole: Role) => void
 }) {
   const [profile, setProfile] = useState(false)
   const [globalSearch, setGlobalSearch] = useState("")
@@ -12918,16 +13121,20 @@ function AppShell({
                 onChange={(e) => {
                   setModal(null)
                   const nextRole = e.target.value as Role
-                  setRole(nextRole)
-                  setViewingPerson(
-                    nextRole === "Staff"
-                      ? "Jamie Tan"
-                      : nextRole === "Manager"
-                        ? "Priya Nair"
-                        : nextRole === "Director / Associate Director"
-                          ? "David Ong"
-                          : "Ryan Koh",
-                  )
+                  if (onRoleChange) {
+                    onRoleChange(nextRole)
+                  } else {
+                    setRole(nextRole)
+                    setViewingPerson(
+                      nextRole === "Staff"
+                        ? "Jamie Tan"
+                        : nextRole === "Manager"
+                          ? "Priya Nair"
+                          : nextRole === "Director / Associate Director"
+                            ? "David Ong"
+                            : "Ryan Koh",
+                    )
+                  }
                   toast(`Switched to ${e.target.value} view`)
                 }}
               >
@@ -12947,6 +13154,12 @@ function AppShell({
                     toast(`Viewing as ${event.target.value}`)
                   }}
                 >
+                  {activeAccount &&
+                    !PEOPLE.some((p) => p.name === activeAccount.name) && (
+                      <option key={activeAccount.name}>
+                        {activeAccount.name}
+                      </option>
+                    )}
                   {PEOPLE.filter((person) => person.role === "Staff").map(
                     (person) => (
                       <option key={person.name}>{person.name}</option>
@@ -12966,29 +13179,58 @@ function AppShell({
                   name={
                     role === "Staff"
                       ? viewingPerson
-                      : role === "Admin / IT"
-                        ? "Ryan Koh"
-                        : role === "Director / Associate Director"
-                          ? "David Ong"
-                          : "Priya Nair"
+                      : activeAccount?.name ||
+                        (role === "Admin / IT"
+                          ? "Ryan Koh"
+                          : role === "Director / Associate Director"
+                            ? "David Ong"
+                            : "Priya Nair")
                   }
                 />
                 <span>
                   <b>
                     {role === "Staff"
                       ? viewingPerson
-                      : role === "Admin / IT"
-                        ? "Ryan Koh"
-                        : role === "Director / Associate Director"
-                          ? "David Ong"
-                          : "Priya Nair"}
+                      : activeAccount?.name ||
+                        (role === "Admin / IT"
+                          ? "Ryan Koh"
+                          : role === "Director / Associate Director"
+                            ? "David Ong"
+                            : "Priya Nair")}
                   </b>
-                  <small>{role}</small>
+                  <small>{activeAccount?.email || role}</small>
                 </span>
                 <Icon name="chevron" size={14} />
               </button>
               {profile && (
                 <div className="profile-menu">
+                  {activeAccount && (
+                    <>
+                      <div
+                        style={{
+                          padding: "8px 12px",
+                          fontSize: 12,
+                          lineHeight: "17px",
+                        }}
+                      >
+                        <div style={{ fontWeight: 600 }}>
+                          {activeAccount.name}
+                        </div>
+                        <div style={{ opacity: 0.78, wordBreak: "break-all" }}>
+                          {activeAccount.email}
+                        </div>
+                        <div style={{ marginTop: 4 }}>
+                          <span className="badge">
+                            {activeAccount.outlookLinked
+                              ? "Outlook linked"
+                              : "Demo account"}{" "}
+                            · {role}
+                          </span>
+                        </div>
+                      </div>
+                      <hr />
+                    </>
+                  )}
                   <button
                     onClick={() => {
                       setPage("settings")
@@ -13210,6 +13452,9 @@ export default function App() {
   const [outlookUser, setOutlookUser] = useState<OutlookAuthorizedUser | null>(
     () => getInMemoryOutlookSession().user,
   )
+  const [activeAccount, setActiveAccount] = useState<LinkedAccount | null>(
+    () => getInMemoryOutlookSession().account,
+  )
   const [oauthError, setOauthError] = useState<string | null>(null)
   const [config, setConfig] = useState<AppConfig>(defaultAppConfig)
   const [importHistory, setImportHistory] = useState<ImportHistoryRecord[]>([])
@@ -13311,6 +13556,245 @@ export default function App() {
       5000,
     )
   }
+  const accountStorageKey = (email: string) =>
+    `${DEMO_STORAGE_KEY}:${email.trim().toLowerCase()}`
+
+  const applySavedWorkspacePayload = (
+    saved: Record<string, any>,
+    accountOwnerName: string,
+  ) => {
+    const normalizePersonName = (value: string) =>
+      value === "Karen Lim" ? "Priya Nair" : value
+
+    if (Array.isArray(saved.tasks)) {
+      setTaskData(
+        restoreSeededOverdueTasks(
+          saved.tasks.map((task: TaskRecord) => ({
+            ...task,
+            manager: normalizePersonName(task.manager),
+            holder: normalizePersonName(task.holder),
+            owner: normalizePersonName(task.owner),
+            reviewer: task.reviewer
+              ? normalizePersonName(task.reviewer)
+              : task.reviewer,
+          })),
+        ),
+      )
+    }
+    if (Array.isArray(saved.notifications)) {
+      setNotifications(
+        saved.notifications.map((item: AppNotification) => ({
+          ...item,
+          person: normalizePersonName(item.person),
+        })),
+      )
+    }
+    if (Array.isArray(saved.importedReviewItems)) {
+      setImportedReviewItems(saved.importedReviewItems)
+    }
+    if (Array.isArray(saved.mailboxEmails)) {
+      setMailboxEmails(
+        seededMailboxEmails.map((seeded) => {
+          const savedEmail = saved.mailboxEmails.find(
+            (email: MailboxEmail) => email.id === seeded.id,
+          )
+          return savedEmail
+            ? {
+                ...seeded,
+                quarantined: savedEmail.quarantined,
+                resolved: savedEmail.resolved,
+                risk: savedEmail.risk,
+                reason: savedEmail.reason,
+              }
+            : seeded
+        }),
+      )
+    }
+    if (Array.isArray(saved.engagements)) {
+      setEngagements(
+        saved.engagements.map((engagement: EngagementRecord) => ({
+          ...engagement,
+          manager: engagement.manager
+            ? normalizePersonName(engagement.manager)
+            : engagement.manager,
+          team: Array.isArray(engagement.team)
+            ? engagement.team.map(normalizePersonName)
+            : engagement.team,
+        })),
+      )
+    }
+    if (typeof saved.reviewCount === "number") setReviewCount(saved.reviewCount)
+    if (typeof saved.seedApproved === "boolean") {
+      setSeedApproved(saved.seedApproved)
+    }
+    if (saved.config) {
+      setConfig({
+        ...defaultAppConfig,
+        ...saved.config,
+        trustedDomains: [
+          ...new Set([
+            ...defaultAppConfig.trustedDomains,
+            ...(saved.config.trustedDomains || []),
+          ]),
+        ],
+        timeZone: DEMO_TIME_ZONE,
+      })
+    }
+    if (saved.viewingPerson) {
+      setViewingPerson(normalizePersonName(saved.viewingPerson))
+    } else {
+      setViewingPerson(accountOwnerName)
+    }
+    if (saved.lastMailboxScan) setLastMailboxScan(DEMO_NOW)
+  }
+
+  const initializeFreshWorkspaceForAccount = (account: LinkedAccount) => {
+    const isKnownClaPerson = PEOPLE.some(
+      (p) => p.email.toLowerCase() === account.email.toLowerCase(),
+    )
+    const ownerName = account.name
+
+    const remapPriyaForCustomAccount = (person: string) =>
+      !isKnownClaPerson && person === "Priya Nair" ? ownerName : person
+
+    setTaskData(
+      initialTasks
+        .filter((task) => task.id !== 1)
+        .map(withSeededOverdue)
+        .map((task) => ({
+          ...task,
+          manager: remapPriyaForCustomAccount(task.manager),
+          holder: remapPriyaForCustomAccount(task.holder),
+          owner:
+            account.role === "Staff" && !isKnownClaPerson && task.owner === "Jamie Tan"
+              ? ownerName
+              : remapPriyaForCustomAccount(task.owner),
+          reviewer: task.reviewer
+            ? remapPriyaForCustomAccount(task.reviewer)
+            : task.reviewer,
+        })),
+    )
+    setNotifications(
+      seededNotifications.map((item) => ({
+        ...item,
+        person: isKnownClaPerson
+          ? account.email.toLowerCase() === "priya.n.cla@outlook.com"
+            ? "Priya Nair"
+            : ownerName
+          : ownerName,
+      })),
+    )
+    setImportedReviewItems([])
+    setMailboxEmails(seededMailboxEmails)
+    setEngagements(
+      initialEngagements.map((eng) => ({
+        ...eng,
+        manager: eng.manager ? remapPriyaForCustomAccount(eng.manager) : eng.manager,
+        team: isKnownClaPerson
+          ? eng.team
+          : eng.team.includes("Priya Nair")
+            ? eng.team.map(remapPriyaForCustomAccount)
+            : eng.team,
+      })),
+    )
+    setReviewCount(7)
+    setSeedApproved(false)
+    setConfig(defaultAppConfig)
+  }
+
+  const activateAccountSession = async (params: {
+    account: LinkedAccount
+    user: OutlookAuthorizedUser
+    connected: boolean
+    navigateToDashboard?: boolean
+  }) => {
+    const { account, user, connected, navigateToDashboard = true } = params
+    setHydrated(false)
+    setActiveAccount(account)
+    setOutlookUser(user)
+    setOutlookConnected(connected)
+    setRole(account.role)
+    setViewingPerson(account.name)
+    if (connected) {
+      setLastMailboxScan(DEMO_NOW)
+    }
+
+    let loadedWorkspace: Record<string, unknown> | null =
+      await fetchAccountWorkspace()
+
+    if (!loadedWorkspace) {
+      try {
+        const scopedRaw = window.localStorage.getItem(
+          accountStorageKey(account.email),
+        )
+        if (scopedRaw) {
+          loadedWorkspace = JSON.parse(scopedRaw)
+        } else if (
+          account.email.toLowerCase() === "priya.n.cla@outlook.com"
+        ) {
+          const legacyRaw = window.localStorage.getItem(DEMO_STORAGE_KEY)
+          if (legacyRaw) {
+            loadedWorkspace = JSON.parse(legacyRaw)
+          }
+        }
+      } catch {
+        loadedWorkspace = null
+      }
+    }
+
+    if (loadedWorkspace) {
+      applySavedWorkspacePayload(loadedWorkspace, account.name)
+    } else {
+      initializeFreshWorkspaceForAccount(account)
+    }
+
+    setHydrated(true)
+    if (navigateToDashboard) {
+      setPage((current) =>
+        current === "login" ||
+        current === "permissions" ||
+        current === "onboarding"
+          ? "dashboard"
+          : current,
+      )
+    }
+  }
+
+  const handleAccountRoleChange = (nextRole: Role) => {
+    setRole(nextRole)
+    if (activeAccount) {
+      const updatedAccount: LinkedAccount = {
+        ...activeAccount,
+        role: nextRole,
+      }
+      setActiveAccount(updatedAccount)
+      setViewingPerson(activeAccount.name)
+      void updateAccountProfileOnServer({ role: nextRole })
+    } else {
+      setViewingPerson(
+        nextRole === "Staff"
+          ? "Jamie Tan"
+          : nextRole === "Manager"
+            ? "Priya Nair"
+            : nextRole === "Director / Associate Director"
+              ? "David Ong"
+              : "Ryan Koh",
+      )
+    }
+  }
+
+  const handleLogout = () => {
+    void logoutAccountSession()
+    setHydrated(false)
+    setActiveAccount(null)
+    setOutlookConnected(false)
+    setOutlookUser(null)
+    setOauthError(null)
+    setModal(null)
+    setPage("login")
+    toast("Signed out of FollowUp AI")
+  }
+
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
       const origin = event.origin
@@ -13338,14 +13822,40 @@ export default function App() {
           name: event.data.user?.name || "Microsoft User",
           email: event.data.user?.email || "Outlook Account",
         }
+        const incomingAccount = event.data.account as LinkedAccount | undefined
         if (token) {
-          setInMemoryOutlookSession(token, user)
+          setInMemoryOutlookSession(token, user, incomingAccount ?? null)
           void syncOutlookCookieSession(token)
           setOauthError(null)
-          setOutlookUser(user)
-          setOutlookConnected(true)
-          setLastMailboxScan(DEMO_NOW)
-          toast(`Outlook authorized as ${user.email}`)
+          if (incomingAccount) {
+            void activateAccountSession({
+              account: incomingAccount,
+              user,
+              connected: true,
+              navigateToDashboard: true,
+            })
+            toast(
+              event.data.isNewAccount
+                ? `Created account for ${incomingAccount.email}`
+                : `Signed in as ${incomingAccount.name} (${incomingAccount.email})`,
+            )
+          } else {
+            void fetchCurrentAccountSession().then((session) => {
+              if (session.authenticated && session.account && session.user) {
+                void activateAccountSession({
+                  account: session.account,
+                  user: session.user,
+                  connected: session.outlookConnected,
+                  navigateToDashboard: true,
+                })
+                toast(`Signed in as ${session.user.email}`)
+              } else {
+                setOutlookUser(user)
+                setOutlookConnected(true)
+                setLastMailboxScan(DEMO_NOW)
+              }
+            })
+          }
         }
       } else if (event.data?.type === "OAUTH_AUTH_ERROR") {
         const errMsg =
@@ -13359,14 +13869,20 @@ export default function App() {
     window.addEventListener("message", handleOAuthMessage)
     return () => window.removeEventListener("message", handleOAuthMessage)
   }, [])
+
   useEffect(() => {
-    void fetchOutlookConnectionStatus().then((status) => {
-      if (status.connected) {
-        setOutlookConnected(true)
-        if (status.user) setOutlookUser(status.user)
+    void fetchCurrentAccountSession().then((session) => {
+      if (session.authenticated && session.account && session.user) {
+        void activateAccountSession({
+          account: session.account,
+          user: session.user,
+          connected: session.outlookConnected,
+          navigateToDashboard: true,
+        })
       }
     })
   }, [])
+
   useEffect(() => {
     let cancelled = false
     if (!outlookConnected) {
@@ -13381,125 +13897,37 @@ export default function App() {
       cancelled = true
     }
   }, [outlookConnected])
+
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(DEMO_STORAGE_KEY)
-      if (raw) {
-        const saved = JSON.parse(raw)
-        const normalizePersonName = (value: string) =>
-          value === "Karen Lim" ? "Priya Nair" : value
-        if (Array.isArray(saved.tasks))
-          setTaskData(
-            restoreSeededOverdueTasks(
-              saved.tasks.map((task: TaskRecord) => ({
-                ...task,
-                manager: normalizePersonName(task.manager),
-                holder: normalizePersonName(task.holder),
-                owner: normalizePersonName(task.owner),
-                reviewer: task.reviewer
-                  ? normalizePersonName(task.reviewer)
-                  : task.reviewer,
-              })),
-            ),
-          )
-        if (Array.isArray(saved.notifications))
-          setNotifications(
-            saved.notifications.map((item: AppNotification) => ({
-              ...item,
-              person: normalizePersonName(item.person),
-            })),
-          )
-        if (Array.isArray(saved.importedReviewItems))
-          setImportedReviewItems(saved.importedReviewItems)
-        if (Array.isArray(saved.mailboxEmails))
-          setMailboxEmails(
-            seededMailboxEmails.map((seeded) => {
-              const savedEmail = saved.mailboxEmails.find(
-                (email: MailboxEmail) => email.id === seeded.id,
-              )
-              return savedEmail
-                ? {
-                    ...seeded,
-                    quarantined: savedEmail.quarantined,
-                    resolved: savedEmail.resolved,
-                    risk: savedEmail.risk,
-                    reason: savedEmail.reason,
-                  }
-                : seeded
-            }),
-          )
-        if (Array.isArray(saved.engagements))
-          setEngagements(
-            saved.engagements.map((engagement: EngagementRecord) => ({
-              ...engagement,
-              manager: engagement.manager
-                ? normalizePersonName(engagement.manager)
-                : engagement.manager,
-              team: Array.isArray(engagement.team)
-                ? engagement.team.map(normalizePersonName)
-                : engagement.team,
-            })),
-          )
-        if (typeof saved.reviewCount === "number")
-          setReviewCount(saved.reviewCount)
-        if (typeof saved.seedApproved === "boolean")
-          setSeedApproved(saved.seedApproved)
-        if (saved.config)
-          setConfig({
-            ...defaultAppConfig,
-            ...saved.config,
-            trustedDomains: [
-              ...new Set([
-                ...defaultAppConfig.trustedDomains,
-                ...(saved.config.trustedDomains || []),
-              ]),
-            ],
-            timeZone: DEMO_TIME_ZONE,
-          })
-        if (saved.role) setRole(saved.role)
-        if (saved.viewingPerson)
-          setViewingPerson(normalizePersonName(saved.viewingPerson))
-        if (saved.outlookConnected === true) {
-          setOutlookConnected(true)
-          if (saved.outlookUser && typeof saved.outlookUser.email === "string") {
-            setOutlookUser(saved.outlookUser)
-          }
-        }
-        if (saved.lastMailboxScan) setLastMailboxScan(DEMO_NOW)
-      }
-    } catch {
-      // Storage is optional; the in-memory demo remains fully usable.
-    } finally {
-      setHydrated(true)
+    if (!hydrated || !activeAccount) return
+    const payload = {
+      tasks: taskData,
+      notifications,
+      importedReviewItems,
+      mailboxEmails,
+      engagements,
+      reviewCount,
+      seedApproved,
+      config,
+      role,
+      viewingPerson,
+      lastMailboxScan: lastMailboxScan?.toISOString() || null,
     }
-  }, [])
-  useEffect(() => {
-    if (!hydrated) return
     try {
       window.localStorage.setItem(
-        DEMO_STORAGE_KEY,
-        JSON.stringify({
-          tasks: taskData,
-          notifications,
-          importedReviewItems,
-          mailboxEmails,
-          engagements,
-          reviewCount,
-          seedApproved,
-          config,
-          role,
-          viewingPerson,
-          people: PEOPLE,
-          outlookConnected,
-          outlookUser: outlookConnected ? outlookUser : null,
-          lastMailboxScan: lastMailboxScan?.toISOString() || null,
-        }),
+        accountStorageKey(activeAccount.email),
+        JSON.stringify(payload),
       )
     } catch {
       // Ignore quota and privacy-mode failures.
     }
+    const timer = window.setTimeout(() => {
+      void saveAccountWorkspace(payload)
+    }, 350)
+    return () => window.clearTimeout(timer)
   }, [
     hydrated,
+    activeAccount,
     taskData,
     notifications,
     importedReviewItems,
@@ -13510,36 +13938,46 @@ export default function App() {
     config,
     role,
     viewingPerson,
-    outlookConnected,
-    outlookUser,
     lastMailboxScan,
   ])
+
   const resetDemoData = () => {
-    void disconnectOutlookSession()
-    setOutlookUser(null)
-    setTaskData(
-      initialTasks.filter((task) => task.id !== 1).map(withSeededOverdue),
-    )
-    setNotifications(seededNotifications)
-    setImportedReviewItems([])
-    setMailboxEmails(seededMailboxEmails)
-    setEngagements(initialEngagements)
-    setReviewCount(7)
-    setSeedApproved(false)
-    setConfig(defaultAppConfig)
-    setOutlookConnected(false)
-    setLastMailboxScan(null)
-    setRole("Manager")
-    setViewingPerson("Priya Nair")
+    if (activeAccount) {
+      initializeFreshWorkspaceForAccount(activeAccount)
+      setRole(activeAccount.role)
+      setViewingPerson(activeAccount.name)
+      try {
+        window.localStorage.removeItem(accountStorageKey(activeAccount.email))
+      } catch {
+        // Ignore
+      }
+    } else {
+      void disconnectOutlookSession()
+      setOutlookUser(null)
+      setTaskData(
+        initialTasks.filter((task) => task.id !== 1).map(withSeededOverdue),
+      )
+      setNotifications(seededNotifications)
+      setImportedReviewItems([])
+      setMailboxEmails(seededMailboxEmails)
+      setEngagements(initialEngagements)
+      setReviewCount(7)
+      setSeedApproved(false)
+      setConfig(defaultAppConfig)
+      setOutlookConnected(false)
+      setLastMailboxScan(null)
+      setRole("Manager")
+      setViewingPerson("Priya Nair")
+      try {
+        window.localStorage.removeItem(DEMO_STORAGE_KEY)
+      } catch {
+        // Reset still succeeds in memory.
+      }
+    }
     setFocusTaskId(null)
     setModalTask(null)
     setResetVersion((value) => value + 1)
-    try {
-      window.localStorage.removeItem(DEMO_STORAGE_KEY)
-    } catch {
-      // Reset still succeeds in memory.
-    }
-    toast("Demo data reset")
+    toast("Workspace data reset for current account")
   }
   const createEngagement = (engagement: EngagementRecord) => {
     if (
@@ -13796,13 +14234,14 @@ export default function App() {
   const body = useMemo(() => {
     const p = { toast, setModal }
     const actor =
-      role === "Manager"
+      activeAccount?.name ||
+      (role === "Manager"
         ? "Priya Nair"
         : role === "Director / Associate Director"
           ? "David Ong"
           : role === "Admin / IT"
             ? "Ryan Koh"
-            : "Jamie Tan"
+            : "Jamie Tan")
     const ownedEngagements = engagements
       .filter((engagement) => engagement.manager === actor)
       .map((engagement) => engagement.name)
@@ -14056,12 +14495,20 @@ export default function App() {
           <AskAI
             outlookConnected={outlookConnected}
             outlookUser={outlookUser}
+            accountUser={
+              activeAccount
+                ? { name: activeAccount.name, email: activeAccount.email }
+                : null
+            }
+            appRole={role}
             oauthError={oauthError}
             onClearOAuthError={() => setOauthError(null)}
             onDisconnectOutlook={() => {
               void disconnectOutlookSession()
               setOutlookConnected(false)
-              setOutlookUser(null)
+              if (activeAccount) {
+                setActiveAccount({ ...activeAccount, outlookLinked: false })
+              }
             }}
             toast={toast}
           />
@@ -14085,6 +14532,8 @@ export default function App() {
     taskData,
     outlookConnected,
     outlookUser,
+    activeAccount,
+    oauthError,
     config,
     importHistory,
     importedReviewItems,
@@ -14096,13 +14545,37 @@ export default function App() {
   if (page === "login")
     return (
       <>
-        <Login setPage={setPage} setModal={setModal} />
+        <Login
+          setPage={setPage}
+          setModal={setModal}
+          oauthError={oauthError}
+          onClearOAuthError={() => setOauthError(null)}
+          onDemoAuthenticated={({
+            account,
+            user,
+            outlookConnected: connected,
+            isNewAccount,
+          }) => {
+            void activateAccountSession({
+              account,
+              user,
+              connected,
+              navigateToDashboard: true,
+            })
+            toast(
+              isNewAccount
+                ? `Created account for ${account.email}`
+                : `Signed in as ${account.name} (${account.email})`,
+            )
+          }}
+        />
         {modal && (
           <ModalView
             modal={modal}
             close={() => setModal(null)}
             toast={toast}
             nav={setPage}
+            onLogout={handleLogout}
           />
         )}
       </>
@@ -14144,6 +14617,8 @@ export default function App() {
         setPage("tasks")
       }}
       onOpenMeetingReminder={() => activateMeetingReminder(true)}
+      activeAccount={activeAccount}
+      onRoleChange={handleAccountRoleChange}
     >
       {body}
       {meetingPopupOpen && role !== "Admin / IT" && (() => {
@@ -14257,6 +14732,7 @@ export default function App() {
           taskData={taskData}
           targetTask={modalTask}
           onTaskAction={updateTeamTask}
+          onLogout={handleLogout}
         />
       )}{" "}
       <div className="toast-stack" aria-live="polite">
