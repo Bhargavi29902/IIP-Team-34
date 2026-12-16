@@ -49,6 +49,8 @@ import {
 interface AskAIProps {
   outlookConnected: boolean;
   outlookUser?: OutlookAuthorizedUser | null;
+  accountUser?: OutlookAuthorizedUser | null;
+  appRole?: string;
   oauthError?: string | null;
   onClearOAuthError?: () => void;
   onDisconnectOutlook: () => void;
@@ -75,12 +77,16 @@ function formatNowShort(): string {
 export function AskAI({
   outlookConnected,
   outlookUser = null,
+  accountUser = null,
+  appRole,
   oauthError = null,
   onClearOAuthError,
   onDisconnectOutlook,
   toast,
 }: AskAIProps) {
-  const [role, setRole] = useState<AskRole>("Manager");
+  const [role, setRole] = useState<AskRole>(
+    appRole === "Staff" ? "Staff" : "Manager",
+  );
   const [entraUser, setEntraUser] = useState<EntraMockUser | null>(null);
   const [oauthNotice, setOauthNotice] = useState<{
     kind: "info" | "warning" | "error";
@@ -110,19 +116,38 @@ export function AskAI({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const effectiveUser =
+    outlookUser || accountUser || PRIYA_DEFAULT_MAILBOX_USER;
+  const effectiveFirstName =
+    effectiveUser.name.trim().split(/\s+/)[0] || "Priya";
+
+  useEffect(() => {
+    if (appRole === "Staff") {
+      setRole("Staff");
+      setShowFullPii(false);
+    } else if (appRole) {
+      setRole("Manager");
+    }
+  }, [appRole]);
+
   const activeUserLabel = useMemo(() => {
     if (outlookConnected && outlookUser) {
       return `${outlookUser.name} (${role})`;
+    }
+    if (accountUser) {
+      return `${accountUser.name} (${role})`;
     }
     if (entraUser) {
       return `${entraUser.name} (${entraUser.role})`;
     }
     return `${PRIYA_DEFAULT_MAILBOX_USER.name} (${role})`;
-  }, [entraUser, outlookConnected, outlookUser, role]);
+  }, [accountUser, entraUser, outlookConnected, outlookUser, role]);
+
+  const staffOwnerKey = isLiveMailboxLoaded ? effectiveFirstName : "Priya";
 
   const roleTasks = useMemo(
-    () => filterTasksByRole(tasks, role, "Priya"),
-    [tasks, role],
+    () => filterTasksByRole(tasks, role, staffOwnerKey),
+    [tasks, role, staffOwnerKey],
   );
 
   const ghostTaskTitles = useMemo(
@@ -288,15 +313,15 @@ export function AskAI({
       question,
       {
         role,
-        staffUserName: "Priya",
+        staffUserName: staffOwnerKey,
         tasks,
         meetings: liveMeetings,
         liveMailbox: isLiveMailboxLoaded
           ? {
               isLive: true,
               outlookCount: liveMailCount,
-              userEmail: outlookUser?.email || PRIYA_DEFAULT_MAILBOX_USER.email,
-              userName: outlookUser?.name || PRIYA_DEFAULT_MAILBOX_USER.name,
+              userEmail: effectiveUser.email,
+              userName: effectiveUser.name,
             }
           : undefined,
       },
@@ -459,7 +484,9 @@ export function AskAI({
     const byId = new Map(tasks.map((t) => [t.id, t]));
     return answerTasks
       .map((item) => byId.get(item.id) ?? item)
-      .filter((t) => !t.dismissed && (role === "Manager" || t.owner === "Priya"));
+      .filter(
+        (t) => !t.dismissed && (role === "Manager" || t.owner === staffOwnerKey),
+      );
   };
 
   const chatDisabled = consentState !== "accepted";
@@ -473,14 +500,14 @@ export function AskAI({
             <h1>Ask AI</h1>
             <span className="badge">
               {isLiveMailboxLoaded
-                ? `Live Outlook · ${outlookUser?.email || PRIYA_DEFAULT_MAILBOX_USER.email}`
-                : `Priya's mailbox · ${PRIYA_DEFAULT_MAILBOX_USER.email}`}
+                ? `Live Outlook · ${effectiveUser.email}`
+                : `${effectiveFirstName}'s mailbox · ${effectiveUser.email}`}
             </span>
           </div>
           <p>
             {isLiveMailboxLoaded
-              ? `Reading live Outlook messages for ${outlookUser?.name || PRIYA_DEFAULT_MAILBOX_USER.name}. Results appear as verifiable cards.`
-              : "Ask about Priya's Outlook inbox, overdue tasks, report bottlenecks, or schedule. Results appear as verifiable cards."}
+              ? `Reading live Outlook messages for ${effectiveUser.name}. Results appear as verifiable cards.`
+              : `Ask about ${effectiveFirstName}'s Outlook inbox, overdue tasks, report bottlenecks, or schedule. Results appear as verifiable cards.`}
           </p>
         </div>
 

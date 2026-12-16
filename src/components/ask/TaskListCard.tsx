@@ -192,8 +192,11 @@ export function TaskListCard({
                               <span>Owner</span>
                               <select
                                 value={editOwner}
-                                onChange={(e) => setEditOwner(e.target.value as AskTask["owner"])}
+                                onChange={(e) => setEditOwner(e.target.value)}
                               >
+                                {!["Priya", "Rahul", "Meera", "Arun"].includes(editOwner) && (
+                                  <option value={editOwner}>{editOwner}</option>
+                                )}
                                 <option value="Priya">Priya</option>
                                 <option value="Rahul">Rahul</option>
                                 <option value="Meera">Meera</option>
