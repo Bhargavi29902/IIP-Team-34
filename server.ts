@@ -12,6 +12,20 @@ import {
   type AccountRecord,
   type OAuthAuthority,
 } from "./server/accountStore.ts";
+import {
+  decideReviewSuggestion,
+  getAuthorizedReviewQueue,
+  getRankedTodayView,
+  readStore,
+  resetDemoStore,
+  respondToReminderPrompt,
+  runReminderSchedulerTick,
+  runSampleExtraction,
+  updateCadenceSettings,
+  writeStore,
+  type StoredTask,
+} from "./server/shafiyaStore.ts";
+import type { AuthorityRole } from "./src/shared/followUpEngine.ts";
 
 dotenv.config({ path: [".env.local", ".env"], quiet: true });
 
@@ -1037,6 +1051,189 @@ export function createApiRouter(accountStore: AccountStore) {
     res.json({ disconnected: true });
   });
 
+  // 5. Objective priority ranking, 2-day cadence reminder scheduler & human-in-the-loop review APIs
+  const parseAuthorityRole = (raw: unknown): AuthorityRole => {
+    if (
+      raw === "Director / Associate Director" ||
+      raw === "Manager" ||
+      raw === "Staff" ||
+      raw === "Admin / IT"
+    ) {
+      return raw;
+    }
+    return "Manager";
+  };
+
+  router.get("/api/tasks", (_req: Request, res: Response) => {
+    const store = readStore();
+    res.json({ tasks: store.tasks, emails: store.emails });
+  });
+
+  router.post("/api/tasks/sync", (req: Request, res: Response) => {
+    const tasks = Array.isArray(req.body?.tasks)
+      ? (req.body.tasks as StoredTask[])
+      : null;
+    if (!tasks) {
+      res.status(400).json({ error: "Expected tasks array." });
+      return;
+    }
+    const store = readStore();
+    store.tasks = tasks;
+    writeStore(store);
+    res.json({ synced: tasks.length, ...runReminderSchedulerTick() });
+  });
+
+  router.get("/api/emails", (_req: Request, res: Response) => {
+    const store = readStore();
+    res.json({ emails: store.emails });
+  });
+
+  router.get("/api/priority/today", (req: Request, res: Response) => {
+    const role = parseAuthorityRole(req.query.role);
+    if (role === "Admin / IT") {
+      res.status(403).json({ error: "Admin / IT cannot view task content." });
+      return;
+    }
+    const actor =
+      typeof req.query.actor === "string" && req.query.actor.trim()
+        ? req.query.actor.trim()
+        : "Priya Nair";
+    res.json(getRankedTodayView(role, actor));
+  });
+
+  router.post("/api/priority/score", (req: Request, res: Response) => {
+    const role = parseAuthorityRole(req.body?.role);
+    if (role === "Admin / IT") {
+      res.status(403).json({ error: "Admin / IT cannot view task content." });
+      return;
+    }
+    const actor =
+      typeof req.body?.actor === "string" && req.body.actor.trim()
+        ? req.body.actor.trim()
+        : "Priya Nair";
+    const tasks = Array.isArray(req.body?.tasks)
+      ? (req.body.tasks as StoredTask[])
+      : undefined;
+    res.json(getRankedTodayView(role, actor, tasks));
+  });
+
+  router.get("/api/settings/cadence", (_req: Request, res: Response) => {
+    const store = readStore();
+    res.json(store.cadence);
+  });
+
+  router.put("/api/settings/cadence", (req: Request, res: Response) => {
+    updateCadenceSettings({
+      cadenceDays: req.body?.cadenceDays,
+      dueSoonEnabled: req.body?.dueSoonEnabled,
+      overdueEnabled: req.body?.overdueEnabled,
+    });
+    res.json(runReminderSchedulerTick());
+  });
+
+  router.get("/api/reminders", (_req: Request, res: Response) => {
+    res.json(runReminderSchedulerTick());
+  });
+
+  router.post("/api/reminders/check", (_req: Request, res: Response) => {
+    res.json(runReminderSchedulerTick());
+  });
+
+  router.post("/api/reminders/:id/respond", (req: Request, res: Response) => {
+    const action = req.body?.action;
+    if (action !== "mark_updated" && action !== "snooze" && action !== "dismiss") {
+      res.status(400).json({ error: "Invalid reminder action." });
+      return;
+    }
+    const role = parseAuthorityRole(req.body?.role);
+    const actor =
+      typeof req.body?.actor === "string" && req.body.actor.trim()
+        ? req.body.actor.trim()
+        : "Priya Nair";
+    const result = respondToReminderPrompt(String(req.params.id), {
+      action,
+      actor,
+      role,
+      note: typeof req.body?.note === "string" ? req.body.note : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  router.post("/api/extraction/run", (req: Request, res: Response) => {
+    const emails = Array.isArray(req.body?.emails) ? req.body.emails : undefined;
+    res.json(runSampleExtraction(emails));
+  });
+
+  router.get("/api/review", (req: Request, res: Response) => {
+    const role = parseAuthorityRole(req.query.role);
+    const actor =
+      typeof req.query.actor === "string" && req.query.actor.trim()
+        ? req.query.actor.trim()
+        : "Priya Nair";
+    const ownedEngagements =
+      typeof req.query.ownedEngagements === "string" && req.query.ownedEngagements
+        ? req.query.ownedEngagements.split("|").filter(Boolean)
+        : [];
+    const actorTeams =
+      typeof req.query.actorTeams === "string" && req.query.actorTeams
+        ? req.query.actorTeams.split("|").filter(Boolean)
+        : [];
+    const data = getAuthorizedReviewQueue(role, actor, ownedEngagements, actorTeams);
+    if (!data.authorized) {
+      res.status(403).json({
+        authorized: false,
+        error: "Review queue is restricted to authorised Managers and Directors.",
+        pending: [],
+        feedbackLog: [],
+      });
+      return;
+    }
+    res.json(data);
+  });
+
+  router.post("/api/review/:id/decision", (req: Request, res: Response) => {
+    const decision = req.body?.decision;
+    if (decision !== "confirm" && decision !== "edit" && decision !== "dismiss") {
+      res.status(400).json({ error: "Decision must be confirm, edit, or dismiss." });
+      return;
+    }
+    const role = parseAuthorityRole(req.body?.role);
+    const actor =
+      typeof req.body?.actor === "string" && req.body.actor.trim()
+        ? req.body.actor.trim()
+        : "Priya Nair";
+    const result = decideReviewSuggestion(String(req.params.id), {
+      decision,
+      actor,
+      role,
+      edits: req.body?.edits,
+      reason: req.body?.reason,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  router.get("/api/feedback", (req: Request, res: Response) => {
+    const role = parseAuthorityRole(req.query.role);
+    if (role !== "Manager" && role !== "Director / Associate Director") {
+      res.status(403).json({ error: "Feedback log is restricted to Managers and Directors." });
+      return;
+    }
+    const store = readStore();
+    res.json({ feedbackLog: store.feedbackLog });
+  });
+
+  router.post("/api/shafiya/reset", (_req: Request, res: Response) => {
+    res.json(resetDemoStore());
+  });
+
   return router;
 }
 
@@ -1046,6 +1243,12 @@ async function startServer() {
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
   app.use(createApiRouter(accountStore));
+
+  // Periodic in-dashboard reminder scheduler (no emails sent)
+  const reminderTimer = setInterval(() => {
+    runReminderSchedulerTick();
+  }, 60_000);
+  reminderTimer.unref();
 
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === "production";
