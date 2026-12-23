@@ -28,6 +28,8 @@ import {
 } from "./components/ask/liveMailboxMapper"
 import {
   getDueCountdownMeta,
+  getSingaporeDateKey,
+  parseTaskDueDate,
   sgDateKeyOffset,
   syncDueDateNotifications,
   type DueNotificationKind,
@@ -165,6 +167,12 @@ type ImportedReviewItem = {
   risk: ParsedEmail["risk"]
   importedAt: string
   reviewed?: boolean
+  owner?: string
+  deadline?: string
+  priority?: string
+  project?: string
+  label?: "Task" | "Unclear"
+  confidence?: number
 }
 type Modal = null | "clarify" | "reject" | "reassign" | "close" | "flagManagers" | "assignTask" | "export" | "meeting" | "session" | "invite" | "revokeOutlook" | "revokeSession" | "logout"
 type EngagementRecord = {
@@ -971,12 +979,141 @@ function EmailCodeView({
   )
 }
 
+function extractTaskTitleFromSubject(subject: string): string {
+  const cleaned = (subject || "")
+    .replace(/^(\s*(re|fwd|fw|aw|sv)\s*:\s*)+/gi, "")
+    .replace(/^(\s*\[(urgent|action required|external|reminder|follow[- ]?up|fyi)\]\s*)+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return cleaned
+}
+
+function toDateInputValue(raw: string): string {
+  const trimmed = (raw || "").trim()
+  if (!trimmed) return ""
+  const lower = trimmed.toLowerCase()
+  if (
+    lower.includes("not stated") ||
+    lower.includes("not available") ||
+    lower.includes("no deadline") ||
+    lower.includes("missing")
+  ) {
+    return ""
+  }
+  const parsed = parseTaskDueDate(trimmed)
+  return parsed ? getSingaporeDateKey(parsed) : ""
+}
+
+function buildSampleReviewItems(
+  ownedEngagements: string[],
+  now: Date = new Date(),
+): ImportedReviewItem[] {
+  const primaryProject = ownedEngagements[0] || "Client A · FY25 Audit"
+  const secondaryProject = ownedEngagements[1] || "Client B · Statutory Audit"
+  const internalProject = ownedEngagements[2] || "Internal · Team Ops"
+  const baseIso = now.toISOString()
+  return [
+    {
+      id: "sample-review-bank-confirm",
+      sender: "Rachel Lim <rachel.lim@clienta.com.sg>",
+      subject: "Re: [URGENT] Send signed FY25 bank confirmation letter",
+      title: "Send signed FY25 bank confirmation letter",
+      body: "Hi Priya, please have Jamie send the signed FY25 bank confirmation letter to DBS Audit Confirmations before end of day in 2 days so our fieldwork can stay on schedule.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Jamie Tan",
+      deadline: sgDateKeyOffset(2, now),
+      priority: "High",
+      project: primaryProject,
+      label: "Task",
+      confidence: 94,
+    },
+    {
+      id: "sample-review-pbc-accruals",
+      sender: "Marcus Tan <marcus.tan@clientb.com.sg>",
+      subject: "Fwd: Finalise Q4 accrual schedule & supporting invoices",
+      title: "Finalise Q4 accrual schedule & supporting invoices",
+      body: "Hi team, we still need the final Q4 accrual schedule with supporting vendor invoices attached by tomorrow so management can sign off.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Mei Chen",
+      deadline: sgDateKeyOffset(1, now),
+      priority: "High",
+      project: secondaryProject,
+      label: "Task",
+      confidence: 91,
+    },
+    {
+      id: "sample-review-tax-comp",
+      sender: "Evelyn Koh <evelyn.koh@clienta.com.sg>",
+      subject: "[Action Required] Review draft YA26 corporate tax computation",
+      title: "Review draft YA26 corporate tax computation",
+      body: "Could your team review the draft YA26 corporate tax computation and highlight any adjustments on capital allowances? Please send comments within 3 days.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Jamie Tan",
+      deadline: sgDateKeyOffset(3, now),
+      priority: "Medium",
+      project: primaryProject,
+      label: "Task",
+      confidence: 88,
+    },
+    {
+      id: "sample-review-fixed-assets",
+      sender: "Daniel Wee <daniel.wee@clientb.com.sg>",
+      subject: "Re: Reconcile fixed asset additions register",
+      title: "Reconcile fixed asset additions register",
+      body: "Attached is the updated fixed asset additions listing. Please reconcile the additions above $10k to purchase invoices and revert within 5 days.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Mei Chen",
+      deadline: sgDateKeyOffset(5, now),
+      priority: "Medium",
+      project: secondaryProject,
+      label: "Task",
+      confidence: 86,
+    },
+    {
+      id: "sample-review-engagement-letter",
+      sender: "Hannah Goh <hannah.goh@cla.com.sg>",
+      subject: "[Reminder] Prepare FY26 audit planning memo for partner review",
+      title: "Prepare FY26 audit planning memo for partner review",
+      body: "Please circulate the draft FY26 audit planning memo (including materiality and key risk areas) ahead of next week's partner check-in.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Jamie Tan",
+      deadline: sgDateKeyOffset(7, now),
+      priority: "Low",
+      project: internalProject,
+      label: "Task",
+      confidence: 82,
+    },
+    {
+      id: "sample-review-follow-up-unclear",
+      sender: "Kenneth Chua <kenneth.chua@clienta.com.sg>",
+      subject: "Fwd: Follow up on outstanding intercompany balance query",
+      title: "Follow up on outstanding intercompany balance query",
+      body: "Checking in on the intercompany balance difference we mentioned last call. Let us know who from your side is picking this up and when we can expect an update.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Owner missing",
+      deadline: "No deadline detected",
+      priority: "Unclear",
+      project: primaryProject,
+      label: "Unclear",
+      confidence: 58,
+    },
+  ]
+}
+
 function importedReviewEmail(
   imported: ImportedReviewItem,
   index: number,
   recipient?: OutlookAuthorizedUser | null,
 ): MailboxEmail {
   const owner = recipient || PRIYA_DEFAULT_MAILBOX_USER
+  const extractedTitle =
+    extractTaskTitleFromSubject(imported.subject) || imported.title
   return {
     id: 1000 + index,
     sender: imported.sender,
@@ -990,17 +1127,20 @@ function importedReviewEmail(
     subject: imported.subject,
     replyTo: null,
     authenticationResults: null,
-    type: "Task",
+    type: imported.label || "Task",
     risk: imported.risk,
-    confidence: 100,
-    summary: imported.title,
-    owner: "Not stated",
-    deadline: "Not stated",
-    project: "Not stated",
+    confidence: imported.confidence ?? 100,
+    summary: extractedTitle,
+    owner: imported.owner || "Not stated",
+    deadline: imported.deadline || "Not stated",
+    project: imported.project || "Not stated",
     body: `${imported.body}\n\nRegards,\n${imported.sender}`,
-    reason: "Imported email awaiting manager review",
-    task: imported.title,
-    priority: null,
+    reason:
+      imported.label === "Unclear"
+        ? "Missing owner or deadline — needs manager check"
+        : "Email ready for manager review (title extracted from subject)",
+    task: extractedTitle,
+    priority: imported.priority || null,
     currentHolder: null,
     reviewer: null,
     origin: "External",
@@ -3092,7 +3232,25 @@ function MailboxFlow({
           </div>
           <div className="mailbox-summary-list">
             {visibleSummaries.map((email) => (
-              <article className="card mailbox-summary" key={email.id}>
+              <article
+                className="card mailbox-summary mailbox-summary-clickable"
+                key={email.id}
+                role="button"
+                tabIndex={0}
+                onClick={(event) => {
+                  const target = event.target as HTMLElement
+                  if (target.closest("button, a, summary, details, input, select")) {
+                    return
+                  }
+                  setOpenOriginal(openOriginal === email.id ? null : email.id)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault()
+                    setOpenOriginal(openOriginal === email.id ? null : email.id)
+                  }
+                }}
+              >
                 <div className="mailbox-summary-head">
                   <div className="person-cell">
                     <Avatar name={email.sender} />
@@ -4011,6 +4169,7 @@ function Review({
   onResolveSuggestion,
   onUndoApprovedTask,
   onViewTask,
+  onLoadSampleReview,
 }: {
   role: Role
   toast: (
@@ -4040,6 +4199,7 @@ function Review({
   }) => number | null
   onUndoApprovedTask: (taskId: number) => void
   onViewTask: (taskId: number) => void
+  onLoadSampleReview?: () => void
 }) {
   const [selected, setSelected] = useState(0)
   const [mode, setMode] = useState("All suggestions")
@@ -4059,10 +4219,19 @@ function Review({
   const [manual, setManual] = useState({ title: "", owner: "", deadline: "" })
   const [extractedStatus, setExtractedStatus] = useState("To do")
   const approvalLock = useRef(false)
+  const lastSyncedItemIdRef = useRef<string | null>(null)
   const [createdTaskByIndex, setCreatedTaskByIndex] =
     useState<Record<number, number>>({})
   const [reviewState, setReviewState] = useState<"normal" | "empty" | "error">(
     "normal",
+  )
+  const projectOptions = Array.from(
+    new Set([
+      ...ownedEngagements,
+      "Client A · FY25 Audit",
+      "Client B · Statutory Audit",
+      "Internal · Team Ops",
+    ]),
   )
   const suggestions = [
     ...mailboxEmails
@@ -4072,51 +4241,56 @@ function Review({
           !email.quarantined &&
           (email.type === "Task" || email.type === "Unclear"),
       )
-      .map((email) => ({
-        id: `outlook-${email.id}`,
-        sourceKind: "mailbox" as const,
-        sourceId: String(email.id),
-        sourceEmailId: email.id,
-        sender: email.sender,
-        subject: email.subject,
-        label: email.type,
-        confidence: email.confidence,
-        time: email.date,
-        title: email.task || email.summary || email.subject,
-        owner: email.owner === "Not stated" ? "Owner missing" : email.owner,
-        deadline: email.deadline || "No deadline detected",
-        risk: email.risk,
-        priority: email.priority || "Medium",
-        project: email.project,
-        email,
-      })),
+      .map((email) => {
+        const subjectTitle = extractTaskTitleFromSubject(email.subject)
+        return {
+          id: `outlook-${email.id}`,
+          sourceKind: "mailbox" as const,
+          sourceId: String(email.id),
+          sourceEmailId: email.id,
+          sender: email.sender,
+          subject: email.subject,
+          label: email.type,
+          confidence: email.confidence,
+          time: email.date,
+          title: subjectTitle || email.task || email.summary || email.subject,
+          owner: email.owner === "Not stated" ? "Owner missing" : email.owner,
+          deadline: email.deadline || "No deadline detected",
+          risk: email.risk,
+          priority: email.priority || "Medium",
+          project: email.project,
+          email,
+        }
+      }),
     ...importedItems
       .filter((imported) => !imported.reviewed)
-      .map((imported, index) => ({
-      id: `import-${imported.id}`,
-      sourceKind: "import" as const,
-      sourceId: imported.id,
-      sourceImportedId: imported.id,
-      sender: imported.sender,
-      subject: imported.subject,
-      label: "Task",
-      confidence: 100,
-      time: new Intl.DateTimeFormat("en-SG", {
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: DEMO_TIME_ZONE,
-      }).format(new Date(imported.importedAt)),
-      title: imported.title,
-      owner: "Owner missing",
-      deadline: "Not available",
-      risk: imported.risk,
-      priority: "Medium",
-      project: "Needs selection",
-      email: importedReviewEmail(imported, index),
-    })),
+      .map((imported, index) => {
+        const subjectTitle = extractTaskTitleFromSubject(imported.subject)
+        return {
+          id: `import-${imported.id}`,
+          sourceKind: "import" as const,
+          sourceId: imported.id,
+          sourceImportedId: imported.id,
+          sender: imported.sender,
+          subject: imported.subject,
+          label: imported.label || "Task",
+          confidence: imported.confidence ?? 100,
+          time: new Intl.DateTimeFormat("en-SG", {
+            hour: "numeric",
+            minute: "2-digit",
+            timeZone: DEMO_TIME_ZONE,
+          }).format(new Date(imported.importedAt)),
+          title: subjectTitle || imported.title,
+          owner: imported.owner || "Owner missing",
+          deadline: imported.deadline || "Not available",
+          risk: imported.risk,
+          priority: imported.priority || "Medium",
+          project: imported.project || "Needs selection",
+          email: importedReviewEmail(imported, index),
+        }
+      }),
   ]
-  const pendingIndices = suggestions
-    .map((_, index) => index)
+  const pendingIndices = suggestions.map((_, index) => index)
   const filteredIndices = pendingIndices.filter((index) => {
     const suggestion = suggestions[index]
     return (
@@ -4132,29 +4306,19 @@ function Review({
   const item = suggestions[activeIndex]
   const position = Math.max(0, filteredIndices.indexOf(activeIndex))
   const canApprove = role !== "Staff"
-  const approvalMissing = [
-    !canApprove ? "manager permission" : null,
-    reviewEngagement === "Needs selection" ? "project" : null,
-    item &&
-    !confirmedSeed &&
-    (item.owner === "Owner missing" ||
-      item.deadline.includes("Not stated") ||
-      item.deadline.includes("No deadline"))
-      ? "field confirmation"
-      : null,
-  ].filter((item): item is string => item !== null)
-  const selectSuggestion = (index: number) => {
-    const suggestion = suggestions[index]
-    setSelected(index)
-    setReviewTitle(suggestion.title)
+
+  const applySuggestionFields = (suggestion: (typeof suggestions)[number]) => {
+    const subjectTitle =
+      extractTaskTitleFromSubject(suggestion.subject) || suggestion.title
+    setReviewTitle(subjectTitle)
     setReviewOwner(suggestion.owner)
-    setReviewDeadline(suggestion.deadline)
+    setReviewDeadline(toDateInputValue(suggestion.deadline))
     setReviewPriority(suggestion.priority || "Medium")
     const expectedProject = suggestion.project
     setReviewEngagement(
-      !expectedProject || !ownedEngagements.includes(expectedProject)
-        ? "Needs selection"
-        : expectedProject,
+      expectedProject && expectedProject !== "Not stated" && expectedProject !== "Needs selection"
+        ? expectedProject
+        : ownedEngagements[0] || "Needs selection",
     )
     setExtractedStatus(
       suggestion.owner.toLowerCase().includes("unclear") ||
@@ -4162,7 +4326,40 @@ function Review({
         ? "Pending clarification"
         : "To do",
     )
+    setConfirmedSeed(false)
     setEditing(false)
+  }
+
+  useEffect(() => {
+    if (!item) {
+      lastSyncedItemIdRef.current = null
+      return
+    }
+    if (lastSyncedItemIdRef.current !== item.id) {
+      lastSyncedItemIdRef.current = item.id
+      applySuggestionFields(item)
+    }
+  }, [item?.id])
+
+  const ownerIsMissing =
+    reviewOwner.toLowerCase().includes("unclear") ||
+    reviewOwner.toLowerCase().includes("missing")
+  const deadlineIsMissing = !reviewDeadline.trim()
+  const approvalMissing = [
+    !canApprove ? "manager permission" : null,
+    !reviewTitle.trim() ? "task title" : null,
+    reviewEngagement === "Needs selection" ? "project" : null,
+    item && !confirmedSeed && (ownerIsMissing || deadlineIsMissing)
+      ? "field confirmation"
+      : null,
+  ].filter((entry): entry is string => entry !== null)
+
+  const selectSuggestion = (index: number) => {
+    const suggestion = suggestions[index]
+    if (!suggestion) return
+    setSelected(index)
+    lastSyncedItemIdRef.current = suggestion.id
+    applySuggestionFields(suggestion)
   }
   const move = (direction: number) => {
     if (!filteredIndices.length) return
@@ -4199,23 +4396,29 @@ function Review({
     selectSuggestion(activeIndex)
   }
   const approve = () => {
-    if (approvalLock.current) return
+    if (!item || approvalLock.current) return
     approvalLock.current = true
     const index = activeIndex
+    const finalTitle =
+      reviewTitle.trim() ||
+      extractTaskTitleFromSubject(item.subject) ||
+      item.title
     const taskId = onApproveTask({
-      title: reviewTitle,
+      title: finalTitle,
       owner: reviewOwner,
-      deadline: reviewDeadline,
+      deadline: reviewDeadline || "No deadline detected",
       priority: reviewPriority,
       project: reviewEngagement,
     })
     if (!taskId) {
       approvalLock.current = false
+      toast("Pick a project or rename if this task already exists.")
       return
     }
     onResolveSuggestion(item.sourceKind, item.sourceId, true)
     setCreatedTaskByIndex((items) => ({ ...items, [index]: taskId }))
     setSelected(0)
+    lastSyncedItemIdRef.current = null
     toast(
       "Task created. See it in My Tasks",
       () => onViewTask(taskId),
@@ -4229,17 +4432,31 @@ function Review({
       ? "AI wasn't sure, please check"
       : item.label
     : ""
+  const deadlineCountdown = reviewDeadline
+    ? getDueCountdownMeta({ due: reviewDeadline, status: extractedStatus })
+    : null
   return (
     <div>
       <PageHead
         title="Review queue"
-        desc="Check one AI suggestion at a time before it becomes a task."
+        desc="Check one AI suggestion at a time before it becomes a task. Subject lines are automatically extracted as task titles."
         onHelp={() =>
           toast(
-            "Review guide: check the task, owner and deadline, then approve or edit.",
+            "Click any message to open its details, pick a deadline with the calendar, and approve to create a task with automatic 2d / 1d reminders.",
           )
         }
       />
+      {onLoadSampleReview && (
+        <div className="review-header-actions">
+          <Button kind="secondary" onClick={onLoadSampleReview}>
+            <Icon name="sparkles" size={14} />
+            Load sample queue (6)
+          </Button>
+          <span className="review-header-note">
+            Includes tasks due in 2 days, 1 day, and next week for testing hourglass reminders.
+          </span>
+        </div>
+      )}
       {mailboxFlaggedCount > 0 && (
         <div className="banner warning">
           <Icon name="shield" />
@@ -4340,7 +4557,7 @@ function Review({
               <label>
                 Deadline *
                 <input
-                  type="datetime-local"
+                  type="date"
                   value={manual.deadline}
                   onChange={(event) =>
                     setManual({ ...manual, deadline: event.target.value })
@@ -4445,9 +4662,63 @@ function Review({
             <Icon name="check" size={30} />
           </div>
           <h2>You're all caught up</h2>
-          <p>All suggestions have been reviewed.</p>
+          <p>
+            All suggestions have been reviewed. Load sample audit emails below to
+            test subject extraction, calendar deadlines, and 2d/1d reminders.
+          </p>
+          {onLoadSampleReview && (
+            <Button onClick={onLoadSampleReview}>
+              <Icon name="sparkles" size={14} />
+              Load sample queue (6)
+            </Button>
+          )}
         </div>
       ) : (
+        <div className="review-workspace">
+          {filteredIndices.length > 0 && (
+            <aside className="card review-queue-strip" aria-label="Pending review messages">
+              <div className="review-queue-strip-head">
+                <b>Incoming messages ({filteredIndices.length})</b>
+                <small>Click any message to view & edit details</small>
+              </div>
+              <div className="review-queue-list">
+                {filteredIndices.map((idx) => {
+                  const s = suggestions[idx]
+                  const sDue = toDateInputValue(s.deadline)
+                  const sMeta = sDue
+                    ? getDueCountdownMeta({ due: sDue, status: "To do" })
+                    : null
+                  const isActive = idx === activeIndex
+                  return (
+                    <button
+                      type="button"
+                      key={s.id}
+                      className={`review-queue-row ${isActive ? "active" : ""}`}
+                      onClick={() => selectSuggestion(idx)}
+                    >
+                      <div className="review-queue-row-top">
+                        <b>{extractTaskTitleFromSubject(s.subject) || s.title}</b>
+                        {sMeta && sMeta.showHourglass && sMeta.daysLeft !== null && (
+                          <span
+                            className={`hourglass-pill ${sMeta.tone}`}
+                            title={sMeta.label}
+                          >
+                            <Icon name="hourglass" size={10} />
+                            {sMeta.shortLabel}
+                          </span>
+                        )}
+                      </div>
+                      <small>{s.sender}</small>
+                      <div className="review-queue-row-meta">
+                        <span>{sDue || "No deadline"}</span>
+                        <span>{s.owner}</span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </aside>
+          )}
         <section className="card simple-review-card">
           <div className="simple-review-head">
             <div>
@@ -4487,15 +4758,6 @@ function Review({
               </span>
             </div>
           )}
-          {activeIndex === 1 && (
-            <div className="inline-warning">
-              <Icon name="copy" size={14} />
-              <span>
-                Two possible tasks were found in this email. Review both before
-                approval.
-              </span>
-            </div>
-          )}
           {item.risk === "Likely phishing" && (
             <div className="inline-warning danger">
               <Icon name="shield" size={14} />
@@ -4505,81 +4767,95 @@ function Review({
 
           <div className="review-core-fields">
             <label>
-              Task
+              <span className="review-label-row">
+                <span>Task title (extracted from subject)</span>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() =>
+                    setReviewTitle(
+                      extractTaskTitleFromSubject(item.subject) || item.title,
+                    )
+                  }
+                >
+                  Use subject
+                </button>
+              </span>
               <input
                 value={reviewTitle}
-                readOnly={!editing}
                 onChange={(event) => setReviewTitle(event.target.value)}
+                placeholder="Extracted from email subject"
               />
             </label>
-            <label
-              className={
-                item.owner.toLowerCase().includes("unclear") ||
-                item.owner.toLowerCase().includes("missing")
-                  ? "needs-review"
-                  : ""
-              }
-            >
+            <label className={ownerIsMissing ? "needs-review" : ""}>
               Owner
               <select
                 value={reviewOwner}
-                disabled={!editing}
                 onChange={(event) => setReviewOwner(event.target.value)}
               >
                 <option>{item.owner}</option>
-                <option>Jamie Tan</option>
-                <option>Mei Chen</option>
+                {item.owner !== "Jamie Tan" && <option>Jamie Tan</option>}
+                {item.owner !== "Mei Chen" && <option>Mei Chen</option>}
+                {item.owner !== "Priya Nair" && <option>Priya Nair</option>}
               </select>
-              {(item.owner.toLowerCase().includes("unclear") ||
-                item.owner.toLowerCase().includes("missing")) && (
+              {ownerIsMissing && (
                 <small>Owner missing · needs your check</small>
               )}
             </label>
-            <label
-              className={item.deadline.includes("No") ? "needs-review" : ""}
-            >
-              Deadline
+            <label className={deadlineIsMissing ? "needs-review" : ""}>
+              Deadline (pick from calendar)
               <input
+                type="date"
+                className="review-date-input"
+                aria-label="Task deadline calendar picker"
                 value={reviewDeadline}
-                readOnly={!editing}
                 onChange={(event) => setReviewDeadline(event.target.value)}
               />
-              {item.deadline.includes("No") && (
-                <small>Deadline missing · needs your check</small>
+              {deadlineIsMissing ? (
+                <small>Deadline missing · pick a date on the calendar</small>
+              ) : (
+                deadlineCountdown &&
+                deadlineCountdown.showHourglass && (
+                  <span
+                    className={`review-deadline-hint ${deadlineCountdown.tone}`}
+                  >
+                    <Icon name="hourglass" size={11} />
+                    {deadlineCountdown.label}
+                  </span>
+                )
               )}
             </label>
             <label>
               Status
               <select
                 value={extractedStatus}
-                disabled={!editing}
                 onChange={(event) => setExtractedStatus(event.target.value)}
               >
                 <option value="To do">To do</option>
+                <option value="In progress">In progress</option>
                 <option value="Pending clarification">Needs your check</option>
               </select>
             </label>
           </div>
 
-          {activeIndex === 0 && (
+          {(ownerIsMissing || deadlineIsMissing) && (
             <label className="manager-confirm">
               <input
                 type="checkbox"
                 checked={confirmedSeed}
                 onChange={(event) => setConfirmedSeed(event.target.checked)}
               />
-              I confirm the owner, deadline and reviewer. Priority and project
-              still need my check.
+              I confirm the owner, deadline and project details before creating
+              this task.
             </label>
           )}
 
-          <details className="review-details">
+          <details className="review-details" open>
             <summary>Show more details</summary>
             <div className="review-more-grid">
               <label>
                 Priority
                 <select
-                  disabled={!editing}
                   value={reviewPriority}
                   onChange={(event) => setReviewPriority(event.target.value)}
                 >
@@ -4596,11 +4872,11 @@ function Review({
                   onChange={(event) => setReviewEngagement(event.target.value)}
                 >
                   <option value="Needs selection">Needs your check</option>
-                  {ownedEngagements.map((engagement) => (
+                  {projectOptions.map((engagement) => (
                     <option key={engagement}>{engagement}</option>
                   ))}
                 </select>
-                <small>Only projects you manage are available.</small>
+                <small>Required to create the task.</small>
               </label>
               <label>
                 Who has it now
@@ -4727,8 +5003,9 @@ function Review({
               <Button
                 disabled={
                   !canApprove ||
+                  !reviewTitle.trim() ||
                   reviewEngagement === "Needs selection" ||
-                  (activeIndex === 0 && !confirmedSeed)
+                  ((ownerIsMissing || deadlineIsMissing) && !confirmedSeed)
                 }
                 onClick={approve}
               >
@@ -4742,6 +5019,7 @@ function Review({
             </div>
           ) : null}
         </section>
+        </div>
       )}
     </div>
   )
@@ -13837,6 +14115,22 @@ export default function App() {
               setFocusTaskId(taskId)
               setFocusTaskNonce((n) => n + 1)
               setPage("tasks")
+            }}
+            onLoadSampleReview={() => {
+              const additions = buildSampleReviewItems(ownedEngagements)
+              setImportedReviewItems((current) => {
+                const existing = new Set(current.map((entry) => entry.id))
+                const fresh = additions.filter((entry) => !existing.has(entry.id))
+                if (!fresh.length) {
+                  return current.map((entry) =>
+                    entry.id.startsWith("sample-review-")
+                      ? { ...entry, reviewed: false }
+                      : entry,
+                  )
+                }
+                return [...fresh, ...current]
+              })
+              toast("Loaded 6 sample review emails with extracted subject titles & calendar deadlines")
             }}
             {...p}
           />
