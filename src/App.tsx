@@ -26,6 +26,12 @@ import {
   mapLiveOutlookMessageToMailboxEmail,
   type MailboxEmail,
 } from "./components/ask/liveMailboxMapper"
+import {
+  getDueCountdownMeta,
+  sgDateKeyOffset,
+  syncDueDateNotifications,
+  type DueNotificationKind,
+} from "./dueReminders"
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -54,6 +60,10 @@ type AppNotification = {
   taskId?: number
   unread: boolean
   createdAt: string
+  kind?: DueNotificationKind
+  dueDaysLeft?: number
+  dedupeKey?: string
+  dueDateKey?: string
 }
 type TaskStatus = "To do" | "In progress" | "With colleague for review" | "With client for review" | "Pending clarification" | "On hold" | "Completed"
 type AuditSource = "Manual change" | "AI suggestion approved" | "Reminder"
@@ -357,6 +367,13 @@ function Icon({ name, size = 18 }: IconProps) {
       <>
         <circle cx="12" cy="12" r="9" />
         <path d="M12 7v5l3 2" />
+      </>
+    ),
+    hourglass: (
+      <>
+        <path d="M5 22h14M5 2h14" />
+        <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" />
+        <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
       </>
     ),
     shield: (
@@ -5634,6 +5651,59 @@ function TaskDrawer({
             <Badge status={task.status} />
             {task.overdue && <Badge status="Overdue" />}
           </div>
+          {(() => {
+            const countdown = getDueCountdownMeta(task)
+            if (countdown.tone === "none") return null
+            return (
+              <div
+                className={`hourglass-banner ${countdown.tone}`}
+                role="status"
+                aria-label={countdown.label}
+              >
+                <div className="hourglass-banner-left">
+                  <span className="hourglass-icon-wrap">
+                    <Icon
+                      name={countdown.showHourglass ? "hourglass" : "check"}
+                      size={16}
+                    />
+                  </span>
+                  <div className="hourglass-banner-copy">
+                    <b>{countdown.label}</b>
+                    <span>{countdown.detail}</span>
+                  </div>
+                </div>
+                {countdown.showHourglass && (
+                  <div className="hourglass-steps" aria-hidden="true">
+                    <span
+                      className={`hourglass-step ${
+                        countdown.step === 1
+                          ? "active-warning"
+                          : countdown.step > 1
+                            ? "active-urgent"
+                            : ""
+                      }`}
+                    >
+                      2d
+                    </span>
+                    <span
+                      className={`hourglass-step ${
+                        countdown.step >= 2 ? "active-urgent" : ""
+                      }`}
+                    >
+                      1d
+                    </span>
+                    <span
+                      className={`hourglass-step ${
+                        countdown.step >= 3 ? "active-urgent" : ""
+                      }`}
+                    >
+                      Due
+                    </span>
+                  </div>
+                )}
+              </div>
+            )
+          })()}
         </div>
         <div className="drawer-actions">
           <Button
@@ -11357,23 +11427,38 @@ function NotificationPanel({
   nav,
   toast,
   notifications,
+  taskData,
   onRead,
   onDismiss,
   onMarkAllRead,
   onOpenTask,
   onOpenMeetingReminder,
+  onPreviewDueReminders,
 }: {
   close: () => void
   nav: (p: Page) => void
   toast: (s: string) => void
   notifications: AppNotification[]
+  taskData: TaskRecord[]
   onRead: (id: number) => void
   onDismiss: (id: number) => void
   onMarkAllRead: () => void
   onOpenTask: (taskId: number) => void
   onOpenMeetingReminder?: () => void
+  onPreviewDueReminders?: () => void
 }) {
   const unreadCount = notifications.filter((item) => item.unread).length
+  const openNotification = (notification: AppNotification) => {
+    onRead(notification.id)
+    if (notification.taskId) onOpenTask(notification.taskId)
+    else if (
+      notification.title.startsWith("Meeting prep") &&
+      onOpenMeetingReminder
+    )
+      onOpenMeetingReminder()
+    else nav("dashboard")
+    close()
+  }
   return (
     <>
       <div className="popover-scrim" onClick={close} />
@@ -11399,55 +11484,101 @@ function NotificationPanel({
               <Icon name="check" />
             </div>
             <b>You're all caught up</b>
-            <p>No notifications.</p>
+            <p>
+              Reminders fire automatically 2 days before a due date, and again 1
+              day before if the task is still To do or In progress.
+            </p>
+            {onPreviewDueReminders && (
+              <button
+                type="button"
+                className="btn secondary"
+                style={{ marginTop: 12 }}
+                onClick={onPreviewDueReminders}
+              >
+                <Icon name="hourglass" size={14} />
+                Preview 2d / 1d reminders
+              </button>
+            )}
           </div>
         ) : (
-          notifications.map((notification) => (
-            <button
-              className="notice"
-              key={notification.id}
-              onClick={() => {
-                onRead(notification.id)
-                if (notification.taskId) onOpenTask(notification.taskId)
-                else if (
-                  notification.title.startsWith("Meeting prep") &&
-                  onOpenMeetingReminder
-                )
-                  onOpenMeetingReminder()
-                else nav("dashboard")
-                close()
-              }}
-            >
-              <span>
-                <Icon name="clock" />
-              </span>
-              <div>
-                <b>{notification.title}</b>
-                <p>
-                  {notification.taskId
-                    ? "Open task details"
-                    : notification.title.startsWith("Meeting prep")
-                      ? "Open 15-min meeting reminder"
-                      : "Open home"}
-                </p>
-                <small>{notification.createdAt}</small>
-              </div>
-              {notification.unread && <i />}
-              <button
-                className="icon-btn"
-                aria-label="Dismiss notification"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onDismiss(notification.id)
-                  toast("Notification dismissed")
+          notifications.map((notification) => {
+            const linkedTask = notification.taskId
+              ? taskData.find((t) => t.id === notification.taskId)
+              : undefined
+            const countdown = linkedTask
+              ? getDueCountdownMeta(linkedTask)
+              : null
+            const isDue2d = notification.kind === "due-2d"
+            const isDue1d = notification.kind === "due-1d"
+            const iconName =
+              isDue2d || isDue1d || (countdown && countdown.showHourglass && countdown.daysLeft !== null && countdown.daysLeft <= 2)
+                ? "hourglass"
+                : "clock"
+            const iconToneClass = isDue1d || countdown?.tone === "urgent" || countdown?.tone === "overdue"
+              ? "hourglass-urgent"
+              : isDue2d || countdown?.tone === "warning"
+                ? "hourglass-warning"
+                : ""
+            return (
+              <div
+                className="notice notice-row"
+                role="button"
+                tabIndex={0}
+                key={notification.id}
+                onClick={() => openNotification(notification)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault()
+                    openNotification(notification)
+                  }
                 }}
               >
-                <Icon name="x" size={14} />
-              </button>
-            </button>
-          ))
+                <span className={iconToneClass}>
+                  <Icon name={iconName} size={16} />
+                </span>
+                <div>
+                  <b>{notification.title}</b>
+                  {countdown && countdown.showHourglass && countdown.daysLeft !== null && countdown.daysLeft <= 2 && (
+                    <span className={`hourglass-pill ${countdown.tone}`}>
+                      <Icon name="hourglass" size={11} />
+                      {countdown.shortLabel}
+                    </span>
+                  )}
+                  <p>
+                    {notification.taskId
+                      ? "Click to open task & due countdown"
+                      : notification.title.startsWith("Meeting prep")
+                        ? "Open 15-min meeting reminder"
+                        : "Open home"}
+                  </p>
+                  <small>
+                    {formatSingaporeTime(notification.createdAt, {
+                      day: "numeric",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}{" "}
+                    SGT
+                  </small>
+                </div>
+                {notification.unread && <i />}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Dismiss notification"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onDismiss(notification.id)
+                    toast("Notification dismissed")
+                  }}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+            )
+          })
         )}
-        <div className="notification-foot">
+        <div className="notification-foot notice-footer-actions">
           <button
             className="link"
             onClick={() => {
@@ -11457,6 +11588,15 @@ function NotificationPanel({
           >
             Notification preferences
           </button>
+          {onPreviewDueReminders && notifications.length > 0 && (
+            <button
+              type="button"
+              className="link"
+              onClick={onPreviewDueReminders}
+            >
+              + Preview 2d / 1d
+            </button>
+          )}
         </div>
       </aside>
     </>
@@ -12060,6 +12200,7 @@ function AppShell({
   setNotifications,
   onOpenTask,
   onOpenMeetingReminder,
+  onPreviewDueReminders,
   activeAccount = null,
   onRoleChange,
 }: {
@@ -12089,6 +12230,7 @@ function AppShell({
   setNotifications: React.Dispatch<React.SetStateAction<AppNotification[]>>
   onOpenTask: (taskId: number) => void
   onOpenMeetingReminder?: () => void
+  onPreviewDueReminders?: () => void
   activeAccount?: LinkedAccount | null
   onRoleChange?: (nextRole: Role) => void
 }) {
@@ -12380,6 +12522,38 @@ function AppShell({
               <Icon name="upload" />
               Import
             </button>
+            {(() => {
+              const urgentTaskMeta = taskData
+                .filter(
+                  (t) =>
+                    t.status !== "Completed" &&
+                    (role !== "Staff" || t.owner === viewingPerson),
+                )
+                .map((t) => ({ task: t, meta: getDueCountdownMeta(t) }))
+                .filter(
+                  ({ task, meta }) =>
+                    meta.daysLeft !== null &&
+                    (meta.daysLeft === 2 ||
+                      (meta.daysLeft <= 1 &&
+                        (meta.daysLeft < 1 ||
+                          task.status === "To do" ||
+                          task.status === "In progress"))),
+                )
+                .sort((a, b) => (a.meta.daysLeft ?? 99) - (b.meta.daysLeft ?? 99))[0]
+              if (!urgentTaskMeta) return null
+              return (
+                <button
+                  type="button"
+                  className={`topbar-hourglass ${urgentTaskMeta.meta.tone}`}
+                  title={`${urgentTaskMeta.task.title} — ${urgentTaskMeta.meta.label}`}
+                  aria-label={`Most urgent task: ${urgentTaskMeta.task.title}, ${urgentTaskMeta.meta.label}`}
+                  onClick={() => onOpenTask(urgentTaskMeta.task.id)}
+                >
+                  <Icon name="hourglass" size={14} />
+                  <span>{urgentTaskMeta.meta.shortLabel}</span>
+                </button>
+              )
+            })()}
             <button
               className="icon-btn bell"
               aria-label={`Notifications, ${notifyCount} unread`}
@@ -12624,6 +12798,7 @@ function AppShell({
           notifications={notifications.filter(
             (item) => item.person === viewingPerson,
           )}
+          taskData={taskData}
           onRead={(id) =>
             setNotifications((items) =>
               items.map((item) =>
@@ -12645,6 +12820,7 @@ function AppShell({
           }
           onOpenTask={onOpenTask}
           onOpenMeetingReminder={onOpenMeetingReminder}
+          onPreviewDueReminders={onPreviewDueReminders}
         />
       )}
     </div>
@@ -12765,6 +12941,7 @@ export default function App() {
     ).length + importedReviewItems.filter((item) => !item.reviewed).length
   const [viewingPerson, setViewingPerson] = useState("Priya Nair")
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null)
+  const [focusTaskNonce, setFocusTaskNonce] = useState(0)
   const [modalTask, setModalTask] = useState<TaskRecord | null>(null)
   const [hydrated, setHydrated] = useState(false)
   const [resetVersion, setResetVersion] = useState(0)
@@ -13177,6 +13354,78 @@ export default function App() {
     lastMailboxScan,
   ])
 
+  useEffect(() => {
+    setNotifications((current) => {
+      const { next, changed } = syncDueDateNotifications(taskData, current)
+      return changed ? next : current
+    })
+  }, [taskData])
+
+  const handlePreviewDueReminders = () => {
+    const dueInTwoDays = sgDateKeyOffset(2)
+    const dueTomorrow = sgDateKeyOffset(1)
+    const nowIso = new Date().toISOString()
+    const samples: TaskRecord[] = [
+      {
+        id: 9901,
+        title: "Send FY25 audit bank confirmation follow-up",
+        engagement: "Client A · FY25 Audit",
+        owner: viewingPerson,
+        manager: viewingPerson,
+        due: dueInTwoDays,
+        status: "To do",
+        priority: "High",
+        holder: viewingPerson,
+        type: "Client follow-up",
+        overdue: false,
+        history: [
+          {
+            id: Date.now() + 1,
+            category: "Deadline",
+            actor: viewingPerson,
+            role,
+            at: nowIso,
+            change: `Due date set to ${dueInTwoDays} (2 days left)`,
+            reason: "Preview sample for 2-day hourglass reminder.",
+            source: "Reminder",
+          },
+        ],
+      },
+      {
+        id: 9902,
+        title: "Finalise PBC trial balance review notes",
+        engagement: "Client B · Statutory Audit",
+        owner: viewingPerson,
+        manager: viewingPerson,
+        due: dueTomorrow,
+        status: "In progress",
+        priority: "High",
+        holder: viewingPerson,
+        type: "Review",
+        overdue: false,
+        history: [
+          {
+            id: Date.now() + 2,
+            category: "Deadline",
+            actor: viewingPerson,
+            role,
+            at: nowIso,
+            change: `Due date set to ${dueTomorrow} (1 day left)`,
+            reason: "Preview sample for 1-day follow-up reminder (still In progress).",
+            source: "Reminder",
+          },
+        ],
+      },
+    ]
+    setTaskData((items) => {
+      const existingIds = new Set(items.map((item) => item.id))
+      const toAdd = samples.filter((s) => !existingIds.has(s.id))
+      return toAdd.length ? [...toAdd, ...items] : items
+    })
+    setNotify(true)
+    toast("Added 2 sample tasks (2d left & 1d left). Mark one Completed to stop its reminder.")
+  }
+
   const resetDemoData = () => {
     if (activeAccount) {
       initializeFreshWorkspaceForAccount(activeAccount)
@@ -13226,7 +13475,7 @@ export default function App() {
     setTaskData((items) =>
       items.map((item) => (item.id === next.id ? next : item)),
     )
-    if (previous && previous.status !== next.status) {
+    if (previous && previous.status !== next.status && next.status !== "Completed") {
       const recipient =
         next.status === "With colleague for review"
           ? next.reviewer || next.manager
@@ -13240,6 +13489,7 @@ export default function App() {
           taskId: next.id,
           unread: true,
           createdAt: new Date().toISOString(),
+          kind: "status",
         },
       ])
     }
@@ -13556,7 +13806,7 @@ export default function App() {
           return <NoPermission area="Task content" nav={setPage} />
         return (
           <Tasks
-            key={`${role}-${viewingPerson}-${focusTaskId || "none"}-${resetVersion}`}
+            key={`${role}-${viewingPerson}-${focusTaskId || "none"}-${focusTaskNonce}-${resetVersion}`}
             role={role}
             reminderInterval={reminderInterval}
             taskData={taskData}
@@ -13887,9 +14137,11 @@ export default function App() {
       setNotifications={setNotifications}
       onOpenTask={(taskId) => {
         setFocusTaskId(taskId)
+        setFocusTaskNonce((n) => n + 1)
         setPage("tasks")
       }}
       onOpenMeetingReminder={() => activateMeetingReminder(true)}
+      onPreviewDueReminders={handlePreviewDueReminders}
       activeAccount={activeAccount}
       onRoleChange={handleAccountRoleChange}
     >

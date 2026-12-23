@@ -3725,3 +3725,202 @@ body{min-width:0}
     width: auto;
   }
 }
+
+/* Hourglass due-date reminders & countdown banner */
+.topbar-hourglass {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.topbar-hourglass:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(74, 17, 48, 0.16);
+}
+
+.topbar-hourglass.warning {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fcd34d;
+}
+
+.topbar-hourglass.urgent,
+.topbar-hourglass.overdue {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+
+.hourglass-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #fbcfe8;
+  background: #fdf2f8;
+  color: #4b2a3a;
+}
+
+.hourglass-banner-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hourglass-icon-wrap {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: #fce7f3;
+  color: #9d174d;
+}
+
+.hourglass-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hourglass-banner-copy b {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.hourglass-banner-copy span {
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0.88;
+}
+
+.hourglass-banner.warning {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #78350f;
+}
+
+.hourglass-banner.warning .hourglass-icon-wrap {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.hourglass-banner.urgent,
+.hourglass-banner.overdue {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #7f1d1d;
+}
+
+.hourglass-banner.urgent .hourglass-icon-wrap,
+.hourglass-banner.overdue .hourglass-icon-wrap {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.hourglass-banner.done {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #14532d;
+}
+
+.hourglass-banner.done .hourglass-icon-wrap {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.hourglass-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-top: 4px;
+}
+
+.hourglass-step {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(75, 42, 58, 0.16);
+  background: rgba(255, 255, 255, 0.65);
+  color: #7a4b61;
+}
+
+.hourglass-step.active-warning {
+  background: #f59e0b;
+  border-color: #d97706;
+  color: #fff;
+}
+
+.hourglass-step.active-urgent {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #fff;
+}
+
+.hourglass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  width: fit-content;
+  margin-top: 4px;
+}
+
+.hourglass-pill.warning {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+
+.hourglass-pill.urgent,
+.hourglass-pill.overdue {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+
+.notice-row {
+  cursor: pointer;
+  align-items: flex-start;
+}
+
+.notice-row:focus-visible {
+  outline: 2px solid #be185d;
+  outline-offset: -2px;
+}
+
+.notice-row > span.hourglass-warning {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.notice-row > span.hourglass-urgent {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.notice-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
