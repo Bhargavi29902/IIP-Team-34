@@ -1,4 +1,4 @@
-import type { SourceEmailItem } from "./apiClient";
+import type { SourceEmailItem } from "../shared/workflowApiClient";
 
 export function SourceEmailModal({
   email,

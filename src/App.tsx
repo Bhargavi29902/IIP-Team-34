@@ -29,10 +29,10 @@ import {
 import {
   TopPriorityHighlightCard,
   TodayRankedList,
-} from "./features/shafiya/TodayPriorityView"
-import { UpdatePromptPopup } from "./features/shafiya/UpdatePromptPopup"
-import { SourceEmailModal } from "./features/shafiya/SourceEmailModal"
-import { LiveReviewQueue } from "./features/shafiya/LiveReviewQueue"
+} from "./features/priority-ranking/TodayPriorityView"
+import { UpdatePromptPopup } from "./features/notifications/UpdatePromptPopup"
+import { SourceEmailModal } from "./features/review-queue/SourceEmailModal"
+import { LiveReviewQueue } from "./features/review-queue/LiveReviewQueue"
 import {
   fetchActiveReminders,
   fetchCadenceConfig,
@@ -42,7 +42,7 @@ import {
   saveCadenceConfig,
   syncTasksToBackend,
   type SourceEmailItem,
-} from "./features/shafiya/apiClient"
+} from "./features/shared/workflowApiClient"
 import {
   DEFAULT_DEMO_NOW_ISO,
   rankTasksForToday,
@@ -13357,7 +13357,7 @@ export default function App() {
       .catch(() => {})
   }, [role, viewingPerson, engagements, resetVersion])
   const resetDemoData = () => {
-    void fetch("/api/shafiya/reset", { method: "POST" }).then(() =>
+    void fetch("/api/workflow/reset", { method: "POST" }).then(() =>
       fetchActiveReminders().then((res) => {
         if (res) {
           setCadenceConfig(res.cadence)

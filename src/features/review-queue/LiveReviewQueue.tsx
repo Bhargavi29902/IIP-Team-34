@@ -9,7 +9,7 @@ import {
   fetchAuthorizedReviewQueue,
   runSampleExtractionOnServer,
   submitReviewDecision,
-} from "./apiClient";
+} from "../shared/workflowApiClient";
 
 export function LiveReviewQueue({
   role,

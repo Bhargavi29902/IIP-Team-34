@@ -24,7 +24,7 @@ import {
   updateCadenceSettings,
   writeStore,
   type StoredTask,
-} from "./server/shafiyaStore.ts";
+} from "./server/workflowStore.ts";
 import type { AuthorityRole } from "./src/shared/followUpEngine.ts";
 
 dotenv.config({ path: [".env.local", ".env"], quiet: true });
@@ -1230,7 +1230,7 @@ export function createApiRouter(accountStore: AccountStore) {
     res.json({ feedbackLog: store.feedbackLog });
   });
 
-  router.post("/api/shafiya/reset", (_req: Request, res: Response) => {
+  router.post("/api/workflow/reset", (_req: Request, res: Response) => {
     res.json(resetDemoStore());
   });
 
