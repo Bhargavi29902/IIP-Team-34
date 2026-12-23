@@ -8,4 +8,3 @@ coverage/
 !.env.example
 instance/*.db
 instance/*.db-*
-data/

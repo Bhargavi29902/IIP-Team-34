@@ -26,31 +26,6 @@ import {
   mapLiveOutlookMessageToMailboxEmail,
   type MailboxEmail,
 } from "./components/ask/liveMailboxMapper"
-import {
-  TopPriorityHighlightCard,
-  TodayRankedList,
-} from "./features/priority-ranking/TodayPriorityView"
-import { UpdatePromptPopup } from "./features/notifications/UpdatePromptPopup"
-import { SourceEmailModal } from "./features/review-queue/SourceEmailModal"
-import { LiveReviewQueue } from "./features/review-queue/LiveReviewQueue"
-import {
-  fetchActiveReminders,
-  fetchCadenceConfig,
-  fetchScoredTodayTasks,
-  fetchSourceEmails,
-  respondReminderOnServer,
-  saveCadenceConfig,
-  syncTasksToBackend,
-  type SourceEmailItem,
-} from "./features/shared/workflowApiClient"
-import {
-  DEFAULT_DEMO_NOW_ISO,
-  rankTasksForToday,
-  type CadenceConfig,
-  type EffortLevel,
-  type RankedTask,
-  type UpdateReminderPrompt,
-} from "./shared/followUpEngine"
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -111,11 +86,6 @@ type TaskRecord = {
   reassignmentCount?: number
   reviewer?: string
   sourceEmail?: string
-  effort?: EffortLevel
-  createdAt?: string
-  lastUpdatedAt?: string
-  sourceEmailId?: string
-  sourceQuote?: string
   history: AuditEntry[]
 }
 type AppConfig = {
@@ -3669,10 +3639,6 @@ function Dashboard({
   onMeetingPrep,
   onCheckMailbox,
   currentPerson,
-  topPriority,
-  onOpenTask,
-  onOpenTodayView,
-  onOpenSource,
 }: {
   role: Role
   nav: (p: Page) => void
@@ -3691,10 +3657,6 @@ function Dashboard({
   onMeetingPrep: () => void
   onCheckMailbox: () => void
   currentPerson: string
-  topPriority: RankedTask | null
-  onOpenTask: (taskId: number) => void
-  onOpenTodayView: () => void
-  onOpenSource: (sourceEmailId: string, sourceQuote?: string) => void
 }) {
   const [service, setService] = useState("All service lines")
   const [empty, setEmpty] = useState(false)
@@ -3835,12 +3797,6 @@ function Dashboard({
               </div>
             </section>
           )}
-          <TopPriorityHighlightCard
-            ranked={topPriority}
-            onOpenTask={onOpenTask}
-            onOpenTodayView={onOpenTodayView}
-            onOpenSource={onOpenSource}
-          />
           <div className="home-summary-grid">
             <section className="card home-summary-card">
               <span className="kpi-icon k3">
@@ -4779,10 +4735,6 @@ function Tasks({
   nav,
   currentPerson,
   initialTaskId,
-  initialTab,
-  rankedTasks,
-  onMarkTaskUpdated,
-  onOpenSource,
 }: {
   role: Role
   toast: (s: string, action?: () => void, actionLabel?: string) => void
@@ -4793,12 +4745,12 @@ function Tasks({
   nav: (page: Page) => void
   currentPerson: string
   initialTaskId?: number | null
-  initialTab?: string
-  rankedTasks?: RankedTask[]
-  onMarkTaskUpdated?: (taskId: number) => void
-  onOpenSource?: (sourceEmailId: string, sourceQuote?: string) => void
 }) {
-  const [tab, setTab] = useState(initialTab || "Today"),
+  const [tab, setTab] = useState(
+      role === "Director / Associate Director"
+        ? "Deadline view"
+        : "Project view",
+    ),
     [drawer, setDrawer] = useState<number | null>(initialTaskId || null),
     [query, setQuery] = useState(""),
     [view, setView] = useState("list"),
@@ -4897,7 +4849,6 @@ function Tasks({
       </div>}
       <div className="view-tabs">
         {[
-          "Today",
           "Deadline view",
           "Project view",
           ...(role === "Staff" ? [] : ["Person view"]),
@@ -5040,18 +4991,7 @@ function Tasks({
           </span>
         )}
       </div>
-      {tab === "Today" ? (
-        <TodayRankedList
-          ranked={
-            rankedTasks && rankedTasks.length > 0
-              ? rankedTasks
-              : rankTasksForToday(availableTasks)
-          }
-          onOpenTask={setDrawer}
-          onMarkUpdated={onMarkTaskUpdated}
-          onOpenSource={onOpenSource}
-        />
-      ) : filtered.length === 0 ? (
+      {filtered.length === 0 ? (
         <div className="restricted-state">
           <div className="state-icon">
             <Icon name="search" size={30} />
@@ -5278,7 +5218,6 @@ function Tasks({
           reminderInterval={reminderInterval}
           onTaskChange={onTaskChange}
           currentPerson={currentPerson}
-          onOpenSource={onOpenSource}
         />
       )}
     </div>
@@ -5467,7 +5406,6 @@ function TaskDrawer({
   reminderInterval = 2,
   onTaskChange,
   currentPerson,
-  onOpenSource,
 }: {
   task: TaskRecord
   role: Role
@@ -5477,7 +5415,6 @@ function TaskDrawer({
   reminderInterval?: number
   onTaskChange: (task: TaskRecord, previous: TaskRecord) => void
   currentPerson?: string
-  onOpenSource?: (sourceEmailId: string, sourceQuote?: string) => void
 }) {
   const [tab, setTab] = useState("Overview")
   const [changeOpen, setChangeOpen] = useState(false)
@@ -5777,26 +5714,12 @@ function TaskDrawer({
               ) : (
                 <>
                   <p>
-                    {task.sourceQuote ? (
-                      <>
-                        “<mark>{task.sourceQuote}</mark>”
-                      </>
-                    ) : (
-                      <>
-                        “Could you please <mark>{task.title.toLowerCase()}</mark>{" "}
-                        by the confirmed deadline?”
-                      </>
-                    )}
+                    “Could you please <mark>{task.title.toLowerCase()}</mark> by
+                    the confirmed deadline?”
                   </p>
                   <button
                     className="link"
-                    onClick={() => {
-                      if (task.sourceEmailId && onOpenSource) {
-                        onOpenSource(task.sourceEmailId, task.sourceQuote)
-                      } else {
-                        setSourceEmailOpen(true)
-                      }
-                    }}
+                    onClick={() => setSourceEmailOpen(true)}
                   >
                     Source email ↗
                   </button>
@@ -8002,8 +7925,6 @@ function Settings({
   role,
   reminderInterval,
   setReminderInterval,
-  cadenceConfig,
-  onSaveCadence,
   engagements,
   onCreateEngagement,
   ownershipAudit,
@@ -8022,12 +7943,6 @@ function Settings({
   role: Role
   reminderInterval: number
   setReminderInterval: (value: number) => void
-  cadenceConfig: CadenceConfig
-  onSaveCadence: (patch: {
-    cadenceDays: 1 | 2 | 3
-    dueSoonEnabled: boolean
-    overdueEnabled: boolean
-  }) => Promise<void>
   engagements: EngagementRecord[]
   onCreateEngagement: (engagement: EngagementRecord) => boolean
   ownershipAudit: string[]
@@ -8041,10 +7956,10 @@ function Settings({
   mailboxEmails: MailboxEmail[]
 }) {
   const [tab, setTab] = useState(initialTab),
-    [email] = useState(false),
+    [email, setEmail] = useState(false),
     [weekly, setWeekly] = useState(true),
-    [dueSoon, setDueSoon] = useState(cadenceConfig.dueSoonEnabled),
-    [overdue, setOverdue] = useState(cadenceConfig.overdueEnabled),
+    [dueSoon, setDueSoon] = useState(true),
+    [overdue, setOverdue] = useState(true),
     [savedReminder, setSavedReminder] = useState(reminderInterval),
     [retention, setRetention] = useState(30),
     [keepTasks, setKeepTasks] = useState(true),
@@ -8204,16 +8119,9 @@ function Settings({
               </SettingRow>
               <SettingRow
                 title="Email reminders"
-                desc="Disabled by policy — all cadence prompts stay in-dashboard (no email)."
+                desc="Optional. May increase message overload. Off by default."
               >
-                <Toggle
-                  on={email}
-                  setOn={() =>
-                    toast(
-                      "Email reminders stay off by default (in-dashboard nudges only)",
-                    )
-                  }
-                />
+                <Toggle on={email} setOn={setEmail} />
               </SettingRow>
               <SettingRow
                 title="Weekly progress summary"
@@ -8257,15 +8165,8 @@ function Settings({
                 <Button
                   onClick={() => {
                     setSavedReminder(reminderInterval)
-                    void onSaveCadence({
-                      cadenceDays: (reminderInterval === 1 || reminderInterval === 3
-                        ? reminderInterval
-                        : 2) as 1 | 2 | 3,
-                      dueSoonEnabled: dueSoon,
-                      overdueEnabled: overdue,
-                    })
                     onReminderSaved()
-                    toast(`Reminder cadence saved (${reminderInterval}-day in-dashboard prompts, no email)`)
+                    toast("Reminder preferences saved")
                   }}
                 >
                   Save changes
@@ -12864,33 +12765,9 @@ export default function App() {
     ).length + importedReviewItems.filter((item) => !item.reviewed).length
   const [viewingPerson, setViewingPerson] = useState("Priya Nair")
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null)
-  const [tasksInitialTab, setTasksInitialTab] = useState<string | undefined>(
-    undefined,
-  )
   const [modalTask, setModalTask] = useState<TaskRecord | null>(null)
   const [hydrated, setHydrated] = useState(false)
   const [resetVersion, setResetVersion] = useState(0)
-  const [liveReviewCount, setLiveReviewCount] = useState<number | null>(null)
-  const [cadenceConfig, setCadenceConfig] = useState<CadenceConfig>({
-    cadenceDays: 2,
-    dueSoonEnabled: true,
-    overdueEnabled: true,
-    emailEnabled: false,
-    updatedAt: DEFAULT_DEMO_NOW_ISO,
-  })
-  const [activeReminders, setActiveReminders] = useState<UpdateReminderPrompt[]>(
-    [],
-  )
-  const [rankedToday, setRankedToday] = useState<{
-    topPriority: RankedTask | null
-    ranked: RankedTask[]
-  }>({ topPriority: null, ranked: [] })
-  const [sourceEmails, setSourceEmails] = useState<SourceEmailItem[]>([])
-  const [activeSourceModal, setActiveSourceModal] = useState<{
-    email: SourceEmailItem
-    quote?: string
-  } | null>(null)
-  const effectiveReviewCount = liveReviewCount ?? reviewCount
   const nextTaskIdRef = useRef(Date.now())
   const notifyCount = notifications.filter(
     (item) => item.person === viewingPerson && item.unread,
@@ -13300,71 +13177,7 @@ export default function App() {
     lastMailboxScan,
   ])
 
-  useEffect(() => {
-    void fetchCadenceConfig().then((cfg) => {
-      if (cfg) {
-        setCadenceConfig(cfg)
-        setReminderInterval(cfg.cadenceDays)
-      }
-    })
-    void fetchSourceEmails().then((emails) => {
-      if (emails.length) setSourceEmails(emails)
-    })
-    void fetchActiveReminders().then((res) => {
-      if (res) setActiveReminders(res.activeReminders)
-    })
-  }, [])
-  useEffect(() => {
-    void fetchScoredTodayTasks(taskData, role, viewingPerson).then((res) => {
-      setRankedToday(res)
-    })
-  }, [taskData, role, viewingPerson])
-  useEffect(() => {
-    if (!hydrated || taskData.length === 0) return
-    void syncTasksToBackend(taskData).then((res) => {
-      if (res) {
-        setActiveReminders(res.activeReminders)
-      }
-    })
-  }, [hydrated, taskData])
-  useEffect(() => {
-    if (role !== "Manager" && role !== "Director / Associate Director") {
-      setLiveReviewCount(null)
-      return
-    }
-    const actor =
-      viewingPerson || (role === "Director / Associate Director" ? "David Ong" : "Priya Nair")
-    const owned = engagements
-      .filter((e) => e.manager === actor)
-      .map((e) => e.name)
-    const teams = engagements
-      .filter((e) => e.team.includes(actor))
-      .map((e) => e.name)
-    void fetch(
-      `/api/review?${new URLSearchParams({
-        role,
-        actor,
-        ownedEngagements: owned.join("|"),
-        actorTeams: teams.join("|"),
-      }).toString()}`,
-    )
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { pending?: unknown[] } | null) => {
-        if (data && Array.isArray(data.pending)) {
-          setLiveReviewCount(data.pending.length)
-        }
-      })
-      .catch(() => {})
-  }, [role, viewingPerson, engagements, resetVersion])
   const resetDemoData = () => {
-    void fetch("/api/workflow/reset", { method: "POST" }).then(() =>
-      fetchActiveReminders().then((res) => {
-        if (res) {
-          setCadenceConfig(res.cadence)
-          setActiveReminders(res.activeReminders)
-        }
-      }),
-    )
     if (activeAccount) {
       initializeFreshWorkspaceForAccount(activeAccount)
       setRole(activeAccount.role)
@@ -13397,117 +13210,6 @@ export default function App() {
     setModalTask(null)
     setResetVersion((value) => value + 1)
     toast("Workspace data reset for current account")
-  }
-  const openSourceEmail = (sourceEmailId: string, sourceQuote?: string) => {
-    const fromBackend = sourceEmails.find((e) => e.id === sourceEmailId)
-    if (fromBackend) {
-      setActiveSourceModal({ email: fromBackend, quote: sourceQuote })
-      return
-    }
-    const numericId = Number(sourceEmailId.replace(/^(?:mail|mailbox|sug)-/, ""))
-    const fromMailbox = mailboxEmails.find(
-      (m) => m.id === numericId || `mailbox-${m.id}` === sourceEmailId,
-    )
-    if (fromMailbox) {
-      setActiveSourceModal({
-        email: {
-          id: sourceEmailId,
-          sender: fromMailbox.sender,
-          address: fromMailbox.address,
-          to: fromMailbox.to,
-          date: fromMailbox.date,
-          subject: fromMailbox.subject,
-          body: fromMailbox.body,
-          risk: fromMailbox.risk,
-        },
-        quote: sourceQuote,
-      })
-      return
-    }
-    setActiveSourceModal({
-      email: {
-        id: sourceEmailId,
-        sender: "Outlook Source Message",
-        address: "mailbox@cla-demo.com",
-        to: `${viewingPerson} <${activeAccount?.email || "priya.n.cla@outlook.com"}>`,
-        date: "Recent · SGT",
-        subject: "Linked source email",
-        body: sourceQuote || "Source message excerpt linked from FollowUp AI.",
-        risk: "Safe",
-      },
-      quote: sourceQuote,
-    })
-  }
-  const handleSaveCadence = async (patch: {
-    cadenceDays: 1 | 2 | 3
-    dueSoonEnabled: boolean
-    overdueEnabled: boolean
-  }) => {
-    const res = await saveCadenceConfig(patch)
-    if (res) {
-      setCadenceConfig(res.cadence)
-      setActiveReminders(res.activeReminders)
-    }
-  }
-  const handleMarkTaskUpdated = async (
-    taskId: number,
-    reminder?: UpdateReminderPrompt,
-  ) => {
-    if (reminder) {
-      await respondReminderOnServer(reminder.id, {
-        action: "mark_updated",
-        actor: viewingPerson,
-        role,
-      })
-      setActiveReminders((items) => items.filter((r) => r.id !== reminder.id))
-    }
-    setTaskData((items) =>
-      items.map((item) =>
-        item.id === taskId
-          ? {
-              ...item,
-              lastUpdatedAt: DEFAULT_DEMO_NOW_ISO,
-              history: [
-                ...(item.history || []),
-                {
-                  id: Date.now(),
-                  category: "Status",
-                  actor: viewingPerson,
-                  role,
-                  at: formatSingaporeTime(new Date(), {
-                    weekday: "short",
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  }) + " SGT",
-                  change: "Progress check-in recorded from reminder prompt",
-                  reason: "In-dashboard cadence check-in completed",
-                  source: "Reminder",
-                },
-              ],
-            }
-          : item,
-      ),
-    )
-    toast("Task marked updated — next prompt deferred by cadence")
-  }
-  const handleReminderRespond = async (
-    reminder: UpdateReminderPrompt,
-    action: "snooze" | "dismiss",
-  ) => {
-    await respondReminderOnServer(reminder.id, {
-      action,
-      actor: viewingPerson,
-      role,
-    })
-    setActiveReminders((items) => items.filter((r) => r.id !== reminder.id))
-    toast(
-      action === "snooze"
-        ? `Update prompt snoozed for ${cadenceConfig.cadenceDays} day(s)`
-        : "Update prompt dismissed",
-    )
   }
   const createEngagement = (engagement: EngagementRecord) => {
     if (
@@ -13791,7 +13493,7 @@ export default function App() {
           <Dashboard
             role={role}
             nav={setPage}
-            reviewCount={effectiveReviewCount}
+            reviewCount={reviewCount}
             reviewCompleted={reviewCompleted}
             checkedOverdue={checkedOverdue}
             setCheckedOverdue={setCheckedOverdue}
@@ -13804,18 +13506,6 @@ export default function App() {
             onMeetingPrep={() => activateMeetingReminder(true)}
             onCheckMailbox={() => setPage("mailbox")}
             currentPerson={viewingPerson}
-            topPriority={rankedToday.topPriority}
-            onOpenTask={(taskId) => {
-              setFocusTaskId(taskId)
-              setTasksInitialTab(undefined)
-              setPage("tasks")
-            }}
-            onOpenTodayView={() => {
-              setTasksInitialTab("Today")
-              setFocusTaskId(null)
-              setPage("tasks")
-            }}
-            onOpenSource={openSourceEmail}
             {...p}
           />
         )
@@ -13824,80 +13514,41 @@ export default function App() {
           return <NoPermission area="Review queue" nav={setPage} />
         if (role === "Admin / IT") return <AdminReviewBoundary nav={setPage} />
         return (
-          <LiveReviewQueue
+          <Review
             key={`review-${resetVersion}`}
             role={role}
-            actorName={viewingPerson}
+            nav={setPage}
+            reviewCount={reviewCount}
             ownedEngagements={ownedEngagements}
-            actorTeams={engagements
-              .filter((e) => e.team.includes(viewingPerson))
-              .map((e) => e.name)}
-            importedItems={importedReviewItems.map((it) => ({
-              id: it.id,
-              sender: it.sender,
-              subject: it.subject,
-              title: it.title,
-              body: it.body,
-              risk: it.risk,
-              importedAt: it.importedAt,
-            }))}
-            onSyncReviewCount={setLiveReviewCount}
-            onTaskCreated={(created) => {
-              setTaskData((items) => {
-                if (items.some((t) => t.id === created.id)) return items
-                const manager =
-                  engagements.find((e) => e.name === created.project)
-                    ?.manager || viewingPerson
-                return [
-                  ...items,
-                  {
-                    id: created.id,
-                    title: created.title,
-                    engagement: created.project,
-                    owner: created.owner,
-                    manager,
-                    due: created.deadline,
-                    status: "To do",
-                    priority: created.priority,
-                    effort: created.effort,
-                    holder: created.owner,
-                    type: "Internal",
-                    reviewer: viewingPerson,
-                    sourceEmailId: created.sourceEmailId,
-                    sourceQuote: created.sourceQuote,
-                    createdAt: DEFAULT_DEMO_NOW_ISO,
-                    lastUpdatedAt: new Date().toISOString(),
-                    history: [
-                      {
-                        id: Date.now(),
-                        category: "Status",
-                        actor: viewingPerson,
-                        role,
-                        at: formatSingaporeTime(new Date(), {
-                          weekday: "short",
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                          hour: "numeric",
-                          minute: "2-digit",
-                        }) + " SGT",
-                        change: `Approved by ${viewingPerson}`,
-                        reason: "AI suggestion approved",
-                        source: "AI suggestion approved",
-                      },
-                    ],
-                  },
-                ]
-              })
+            importedItems={importedReviewItems}
+            mailboxEmails={mailboxEmails}
+            mailboxFlaggedCount={mailboxFlaggedCount}
+            onApproveTask={approveTaskFromReview}
+            onResolveSuggestion={(source, sourceId, resolved) => {
+              if (source === "mailbox") {
+                setMailboxEmails((items) =>
+                  items.map((email) =>
+                    String(email.id) === sourceId
+                      ? { ...email, resolved }
+                      : email,
+                  ),
+                )
+              } else {
+                setImportedReviewItems((items) =>
+                  items.map((item) =>
+                    item.id === sourceId
+                      ? { ...item, reviewed: resolved }
+                      : item,
+                  ),
+                )
+              }
             }}
-            onOpenSource={openSourceEmail}
+            onUndoApprovedTask={undoApprovedTask}
             onViewTask={(taskId) => {
               setFocusTaskId(taskId)
-              setTasksInitialTab("Today")
               setPage("tasks")
             }}
-            onCompletedReview={() => {}}
-            toast={toast}
+            {...p}
           />
         )
       case "tasks":
@@ -13905,7 +13556,7 @@ export default function App() {
           return <NoPermission area="Task content" nav={setPage} />
         return (
           <Tasks
-            key={`${role}-${viewingPerson}-${focusTaskId || "none"}-${tasksInitialTab || "Today"}-${resetVersion}`}
+            key={`${role}-${viewingPerson}-${focusTaskId || "none"}-${resetVersion}`}
             role={role}
             reminderInterval={reminderInterval}
             taskData={taskData}
@@ -13913,10 +13564,6 @@ export default function App() {
             nav={setPage}
             currentPerson={viewingPerson}
             initialTaskId={focusTaskId}
-            initialTab={tasksInitialTab}
-            rankedTasks={rankedToday.ranked}
-            onMarkTaskUpdated={(taskId) => void handleMarkTaskUpdated(taskId)}
-            onOpenSource={openSourceEmail}
             {...p}
           />
         )
@@ -13993,8 +13640,6 @@ export default function App() {
             role={role}
             reminderInterval={reminderInterval}
             setReminderInterval={setReminderInterval}
-            cadenceConfig={cadenceConfig}
-            onSaveCadence={handleSaveCadence}
             engagements={engagements}
             onCreateEngagement={createEngagement}
             ownershipAudit={ownershipAudit}
@@ -14018,8 +13663,6 @@ export default function App() {
             role={role}
             reminderInterval={reminderInterval}
             setReminderInterval={setReminderInterval}
-            cadenceConfig={cadenceConfig}
-            onSaveCadence={handleSaveCadence}
             engagements={engagements}
             onCreateEngagement={createEngagement}
             ownershipAudit={ownershipAudit}
@@ -14044,8 +13687,6 @@ export default function App() {
             role={role}
             reminderInterval={reminderInterval}
             setReminderInterval={setReminderInterval}
-            cadenceConfig={cadenceConfig}
-            onSaveCadence={handleSaveCadence}
             engagements={engagements}
             onCreateEngagement={createEngagement}
             ownershipAudit={ownershipAudit}
@@ -14169,10 +13810,6 @@ export default function App() {
     mailboxEmails,
     lastMailboxScan,
     viewingPerson,
-    rankedToday,
-    cadenceConfig,
-    tasksInitialTab,
-    effectiveReviewCount,
   ])
   if (page === "login")
     return (
@@ -14239,7 +13876,7 @@ export default function App() {
       offline={offline}
       setOffline={setOffline}
       notifyCount={notifyCount}
-      reviewCount={effectiveReviewCount}
+      reviewCount={reviewCount}
       setModal={setModal}
       config={config}
       meetingReminderActive={meetingReminderActive}
@@ -14351,36 +13988,6 @@ export default function App() {
           </aside>
         )
       })()}
-      {(() => {
-        if (role === "Admin / IT") return null
-        const candidate = activeReminders.find(
-          (r) =>
-            r.status === "active" &&
-            (role !== "Staff" || r.owner === viewingPerson),
-        )
-        if (!candidate) return null
-        return (
-          <UpdatePromptPopup
-            reminder={candidate}
-            cadenceDays={cadenceConfig.cadenceDays}
-            onMarkUpdated={(rem) => void handleMarkTaskUpdated(rem.taskId, rem)}
-            onOpenTask={(taskId) => {
-              setFocusTaskId(taskId)
-              setPage("tasks")
-            }}
-            onSnooze={(rem) => void handleReminderRespond(rem, "snooze")}
-            onDismiss={(rem) => void handleReminderRespond(rem, "dismiss")}
-          />
-        )
-      })()}
-      {activeSourceModal && (
-        <SourceEmailModal
-          email={activeSourceModal.email}
-          highlightQuote={activeSourceModal.quote}
-          onClose={() => setActiveSourceModal(null)}
-          onOpenMailbox={() => setPage("mailbox")}
-        />
-      )}
       {modal && (
         <ModalView
           modal={modal}
