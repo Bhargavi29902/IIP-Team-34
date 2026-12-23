@@ -39,11 +39,16 @@ const DEMO_TIME_ZONE = "Asia/Singapore"
 const formatSingaporeTime = (
   value: Date | string,
   options: Intl.DateTimeFormatOptions,
-) =>
-  new Intl.DateTimeFormat("en-SG", {
+) => {
+  const parsed = typeof value === "string" ? new Date(value) : value
+  if (Number.isNaN(parsed.getTime())) {
+    return typeof value === "string" ? value : ""
+  }
+  return new Intl.DateTimeFormat("en-SG", {
     ...options,
     timeZone: DEMO_TIME_ZONE,
-  }).format(typeof value === "string" ? new Date(value) : value)
+  }).format(parsed)
+}
 
 type Page = "login" | "permissions" | "onboarding" | "dashboard" | "tasks" | "review" | "askAi" | "engagements" | "team" | "calendar" | "reports" | "settings" | "security" | "audit" | "outlook" | "import" | "mailbox" | "scope" | "edge" | "aiLab" | "notfound"
 type Role = "Director / Associate Director" | "Manager" | "Staff" | "Admin / IT"
@@ -5225,18 +5230,23 @@ function Tasks({
           </div>
         </section>
       )}
-      {drawer && (
-        <TaskDrawer
-          task={taskData.find((t) => t.id === drawer)!}
-          role={role}
-          close={() => setDrawer(null)}
-          toast={toast}
-          setModal={setModal}
-          reminderInterval={reminderInterval}
-          onTaskChange={onTaskChange}
-          currentPerson={currentPerson}
-        />
-      )}
+      {drawer !== null && (() => {
+        const activeDrawerTask = taskData.find((t) => t.id === drawer)
+        if (!activeDrawerTask) return null
+        return (
+          <TaskDrawer
+            key={activeDrawerTask.id}
+            task={activeDrawerTask}
+            role={role}
+            close={() => setDrawer(null)}
+            toast={toast}
+            setModal={setModal}
+            reminderInterval={reminderInterval}
+            onTaskChange={onTaskChange}
+            currentPerson={currentPerson}
+          />
+        )
+      })()}
     </div>
   )
 }
@@ -5489,7 +5499,7 @@ function TaskDrawer({
     !blockedMessage &&
     (!isReview || holder.trim().length > 0) &&
     !saving
-  const filteredHistory = task.history.filter(
+  const filteredHistory = (task.history || []).filter(
     (entry) => historyFilter === "All" || entry.category === historyFilter,
   )
   const sourceEmailHref =
@@ -12795,9 +12805,17 @@ function AppShell({
           close={() => setNotify(false)}
           nav={setPage}
           toast={toast}
-          notifications={notifications.filter(
-            (item) => item.person === viewingPerson,
-          )}
+          notifications={notifications.filter((item) => {
+            if (item.person === viewingPerson) return true
+            if (role === "Staff" || !item.taskId) return false
+            const linked = taskData.find((t) => t.id === item.taskId)
+            return Boolean(
+              linked &&
+                (linked.manager === viewingPerson ||
+                  linked.reviewer === viewingPerson ||
+                  role === "Director / Associate Director"),
+            )
+          })}
           taskData={taskData}
           onRead={(id) =>
             setNotifications((items) =>
@@ -12811,11 +12829,20 @@ function AppShell({
           }
           onMarkAllRead={() =>
             setNotifications((items) =>
-              items.map((item) =>
-                item.person === viewingPerson
-                  ? { ...item, unread: false }
-                  : item,
-              ),
+              items.map((item) => {
+                const isVisible =
+                  item.person === viewingPerson ||
+                  (role !== "Staff" &&
+                    Boolean(item.taskId) &&
+                    taskData.some(
+                      (t) =>
+                        t.id === item.taskId &&
+                        (t.manager === viewingPerson ||
+                          t.reviewer === viewingPerson ||
+                          role === "Director / Associate Director"),
+                    ))
+                return isVisible ? { ...item, unread: false } : item
+              }),
             )
           }
           onOpenTask={onOpenTask}
@@ -12946,8 +12973,19 @@ export default function App() {
   const [hydrated, setHydrated] = useState(false)
   const [resetVersion, setResetVersion] = useState(0)
   const nextTaskIdRef = useRef(Date.now())
+  const isNotificationVisibleForViewer = (item: AppNotification) => {
+    if (item.person === viewingPerson) return true
+    if (role === "Staff" || !item.taskId) return false
+    const linked = taskData.find((t) => t.id === item.taskId)
+    return Boolean(
+      linked &&
+        (linked.manager === viewingPerson ||
+          linked.reviewer === viewingPerson ||
+          role === "Director / Associate Director"),
+    )
+  }
   const notifyCount = notifications.filter(
-    (item) => item.person === viewingPerson && item.unread,
+    (item) => isNotificationVisibleForViewer(item) && item.unread,
   ).length
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "auto" })
@@ -13596,10 +13634,11 @@ export default function App() {
         title:
           person === details.owner
             ? `New task assigned: ${details.title}`
-            : "Task created",
+            : `New task created: ${details.title}`,
         taskId: id,
         unread: true,
-        createdAt: "Mon 16 Nov 2026, 4:20 PM SGT",
+        createdAt: new Date().toISOString(),
+        kind: "status" as const,
       })),
     ])
     return id
@@ -13796,6 +13835,7 @@ export default function App() {
             onUndoApprovedTask={undoApprovedTask}
             onViewTask={(taskId) => {
               setFocusTaskId(taskId)
+              setFocusTaskNonce((n) => n + 1)
               setPage("tasks")
             }}
             {...p}
