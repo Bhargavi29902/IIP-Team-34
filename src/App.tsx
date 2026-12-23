@@ -306,6 +306,14 @@ function Icon({ name, size = 18 }: IconProps) {
         <path d="m8 12 2.6 2.6L16.5 9" />
       </>
     ),
+    trash: (
+      <>
+        <path d="M4 7h16" />
+        <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+        <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />
+        <path d="M10 11v6M14 11v6" />
+      </>
+    ),
     sparkles: (
       <>
         <path d="m12 3 1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3Z" />
@@ -1087,6 +1095,36 @@ function buildSampleReviewItems(
       project: internalProject,
       label: "Task",
       confidence: 82,
+    },
+    {
+      id: "sample-review-supplier-recon",
+      sender: "Grace Yap <grace.yap@clientb.com.sg>",
+      subject: "Re: [Action Required] Confirm supplier statement reconciliation differences",
+      title: "Confirm supplier statement reconciliation differences",
+      body: "Hi Priya, could you review and allocate the supplier statement reconciliation variances flagged in our AP sub-ledger? We need confirmation within 4 days.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Priya Nair",
+      deadline: sgDateKeyOffset(4, now),
+      priority: "High",
+      project: secondaryProject,
+      label: "Task",
+      confidence: 90,
+    },
+    {
+      id: "sample-review-gst-filing",
+      sender: "Victor Tan <victor.tan@clienta.com.sg>",
+      subject: "[Reminder] Check Q4 GST F5 draft return & input tax claims",
+      title: "Check Q4 GST F5 draft return & input tax claims",
+      body: "Please assign Mei to verify the Q4 GST F5 draft return figures and ensure all major input tax invoices are supported before filing in 10 days.",
+      risk: "Safe",
+      importedAt: baseIso,
+      owner: "Mei Chen",
+      deadline: sgDateKeyOffset(10, now),
+      priority: "Medium",
+      project: primaryProject,
+      label: "Task",
+      confidence: 87,
     },
     {
       id: "sample-review-follow-up-unclear",
@@ -4450,7 +4488,7 @@ function Review({
         <div className="review-header-actions">
           <Button kind="secondary" onClick={onLoadSampleReview}>
             <Icon name="sparkles" size={14} />
-            Load sample queue (6)
+            Load sample queue (8)
           </Button>
           <span className="review-header-note">
             Includes tasks due in 2 days, 1 day, and next week for testing hourglass reminders.
@@ -4669,7 +4707,7 @@ function Review({
           {onLoadSampleReview && (
             <Button onClick={onLoadSampleReview}>
               <Icon name="sparkles" size={14} />
-              Load sample queue (6)
+              Load sample queue (8)
             </Button>
           )}
         </div>
@@ -5032,6 +5070,7 @@ function Tasks({
   reminderInterval = 2,
   taskData,
   onTaskChange,
+  onDeleteTask,
   nav,
   currentPerson,
   initialTaskId,
@@ -5042,6 +5081,7 @@ function Tasks({
   reminderInterval?: number
   taskData: TaskRecord[]
   onTaskChange: (task: TaskRecord, previous: TaskRecord) => void
+  onDeleteTask?: (taskId: number) => void
   nav: (page: Page) => void
   currentPerson: string
   initialTaskId?: number | null
@@ -5468,6 +5508,21 @@ function Tasks({
                             ? "Request manager to close"
                             : "Complete"}
                         </button>
+                        {onDeleteTask && role !== "Admin / IT" && (
+                          <button
+                            className="danger-menu-item"
+                            onClick={() => {
+                              onDeleteTask(t.id)
+                              setSelected((items) =>
+                                items.filter((id) => id !== t.id),
+                              )
+                              if (drawer === t.id) setDrawer(null)
+                              setRowMenu(null)
+                            }}
+                          >
+                            Delete task
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>
@@ -5521,6 +5576,15 @@ function Tasks({
             setModal={setModal}
             reminderInterval={reminderInterval}
             onTaskChange={onTaskChange}
+            onDeleteTask={
+              onDeleteTask
+                ? (taskId) => {
+                    onDeleteTask(taskId)
+                    setSelected((items) => items.filter((id) => id !== taskId))
+                    setDrawer(null)
+                  }
+                : undefined
+            }
             currentPerson={currentPerson}
           />
         )
@@ -5710,6 +5774,7 @@ function TaskDrawer({
   toast,
   reminderInterval = 2,
   onTaskChange,
+  onDeleteTask,
   currentPerson,
 }: {
   task: TaskRecord
@@ -5719,10 +5784,12 @@ function TaskDrawer({
   setModal: (m: Modal) => void
   reminderInterval?: number
   onTaskChange: (task: TaskRecord, previous: TaskRecord) => void
+  onDeleteTask?: (taskId: number) => void
   currentPerson?: string
 }) {
   const [tab, setTab] = useState("Overview")
   const [changeOpen, setChangeOpen] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [newStatus, setNewStatus] = useState<TaskStatus>(task.status)
   const [note, setNote] = useState("")
   const [holder, setHolder] = useState(task.holder)
@@ -6011,8 +6078,42 @@ function TaskDrawer({
           >
             Send for review
           </Button>
+          {onDeleteTask && role !== "Admin / IT" && (
+            <button
+              type="button"
+              className="btn ghost danger-btn"
+              onClick={() => setConfirmDelete((v) => !v)}
+              aria-label="Delete task"
+            >
+              <Icon name="trash" size={14} />
+              Delete
+            </button>
+          )}
           {role === "Admin / IT" && <small title="Read-only">Read-only</small>}
         </div>
+        {confirmDelete && onDeleteTask && (
+          <div className="drawer-delete-confirm" role="alert">
+            <span>
+              Delete <b>{task.title}</b> and remove its reminders?
+            </span>
+            <div className="drawer-delete-actions">
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setConfirmDelete(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn danger-solid"
+                onClick={() => onDeleteTask(task.id)}
+              >
+                Yes, delete
+              </button>
+            </div>
+          </div>
+        )}
         <div className="drawer-tabs">
           {["Overview", "History"].map((item) => (
             <button
@@ -11737,14 +11838,16 @@ function NotificationPanel({
 }) {
   const unreadCount = notifications.filter((item) => item.unread).length
   const openNotification = (notification: AppNotification) => {
+    const linkedTask = notification.taskId
+      ? taskData.find((t) => t.id === notification.taskId)
+      : undefined
+    if (!linkedTask) {
+      onDismiss(notification.id)
+      toast("Task no longer exists — notification removed")
+      return
+    }
     onRead(notification.id)
-    if (notification.taskId) onOpenTask(notification.taskId)
-    else if (
-      notification.title.startsWith("Meeting prep") &&
-      onOpenMeetingReminder
-    )
-      onOpenMeetingReminder()
-    else nav("dashboard")
+    onOpenTask(linkedTask.id)
     close()
   }
   return (
@@ -12810,38 +12913,6 @@ function AppShell({
               <Icon name="upload" />
               Import
             </button>
-            {(() => {
-              const urgentTaskMeta = taskData
-                .filter(
-                  (t) =>
-                    t.status !== "Completed" &&
-                    (role !== "Staff" || t.owner === viewingPerson),
-                )
-                .map((t) => ({ task: t, meta: getDueCountdownMeta(t) }))
-                .filter(
-                  ({ task, meta }) =>
-                    meta.daysLeft !== null &&
-                    (meta.daysLeft === 2 ||
-                      (meta.daysLeft <= 1 &&
-                        (meta.daysLeft < 1 ||
-                          task.status === "To do" ||
-                          task.status === "In progress"))),
-                )
-                .sort((a, b) => (a.meta.daysLeft ?? 99) - (b.meta.daysLeft ?? 99))[0]
-              if (!urgentTaskMeta) return null
-              return (
-                <button
-                  type="button"
-                  className={`topbar-hourglass ${urgentTaskMeta.meta.tone}`}
-                  title={`${urgentTaskMeta.task.title} — ${urgentTaskMeta.meta.label}`}
-                  aria-label={`Most urgent task: ${urgentTaskMeta.task.title}, ${urgentTaskMeta.meta.label}`}
-                  onClick={() => onOpenTask(urgentTaskMeta.task.id)}
-                >
-                  <Icon name="hourglass" size={14} />
-                  <span>{urgentTaskMeta.meta.shortLabel}</span>
-                </button>
-              )
-            })()}
             <button
               className="icon-btn bell"
               aria-label={`Notifications, ${notifyCount} unread`}
@@ -13084,15 +13155,13 @@ function AppShell({
           nav={setPage}
           toast={toast}
           notifications={notifications.filter((item) => {
-            if (item.person === viewingPerson) return true
-            if (role === "Staff" || !item.taskId) return false
+            if (!item.taskId) return false
             const linked = taskData.find((t) => t.id === item.taskId)
-            return Boolean(
-              linked &&
-                (linked.manager === viewingPerson ||
-                  linked.reviewer === viewingPerson ||
-                  role === "Director / Associate Director"),
-            )
+            if (!linked) return false
+            if (role === "Staff") {
+              return item.person === viewingPerson || linked.owner === viewingPerson
+            }
+            return role !== "Admin / IT"
           })}
           taskData={taskData}
           onRead={(id) =>
@@ -13108,17 +13177,13 @@ function AppShell({
           onMarkAllRead={() =>
             setNotifications((items) =>
               items.map((item) => {
+                if (!item.taskId) return item
+                const linked = taskData.find((t) => t.id === item.taskId)
+                if (!linked) return item
                 const isVisible =
-                  item.person === viewingPerson ||
-                  (role !== "Staff" &&
-                    Boolean(item.taskId) &&
-                    taskData.some(
-                      (t) =>
-                        t.id === item.taskId &&
-                        (t.manager === viewingPerson ||
-                          t.reviewer === viewingPerson ||
-                          role === "Director / Associate Director"),
-                    ))
+                  role === "Staff"
+                    ? item.person === viewingPerson || linked.owner === viewingPerson
+                    : role !== "Admin / IT"
                 return isVisible ? { ...item, unread: false } : item
               }),
             )
@@ -13222,7 +13287,7 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig>(defaultAppConfig)
   const [importHistory, setImportHistory] = useState<ImportHistoryRecord[]>([])
   const [importedReviewItems, setImportedReviewItems] =
-    useState<ImportedReviewItem[]>([])
+    useState<ImportedReviewItem[]>(() => buildSampleReviewItems([]))
   const [meetingReminderActive, setMeetingReminderActive] = useState(false)
   const [meetingPopupOpen, setMeetingPopupOpen] = useState(false)
   const [meetingPopupDismissed, setMeetingPopupDismissed] = useState(false)
@@ -13252,15 +13317,13 @@ export default function App() {
   const [resetVersion, setResetVersion] = useState(0)
   const nextTaskIdRef = useRef(Date.now())
   const isNotificationVisibleForViewer = (item: AppNotification) => {
-    if (item.person === viewingPerson) return true
-    if (role === "Staff" || !item.taskId) return false
+    if (!item.taskId) return false
     const linked = taskData.find((t) => t.id === item.taskId)
-    return Boolean(
-      linked &&
-        (linked.manager === viewingPerson ||
-          linked.reviewer === viewingPerson ||
-          role === "Director / Associate Director"),
-    )
+    if (!linked) return false
+    if (role === "Staff") {
+      return item.person === viewingPerson || linked.owner === viewingPerson
+    }
+    return role !== "Admin / IT"
   }
   const notifyCount = notifications.filter(
     (item) => isNotificationVisibleForViewer(item) && item.unread,
@@ -13372,8 +13435,28 @@ export default function App() {
         })),
       )
     }
-    if (Array.isArray(saved.importedReviewItems)) {
+    const savedEngagements = Array.isArray(saved.engagements)
+      ? saved.engagements
+          .map((e: EngagementRecord) => e?.name)
+          .filter((name: unknown): name is string => typeof name === "string")
+      : []
+    const savedMailboxPending = Array.isArray(saved.mailboxEmails)
+      ? saved.mailboxEmails.some(
+          (email: MailboxEmail) =>
+            !email.resolved &&
+            !email.quarantined &&
+            (email.type === "Task" || email.type === "Unclear"),
+        )
+      : false
+    if (
+      Array.isArray(saved.importedReviewItems) &&
+      saved.importedReviewItems.length > 0
+    ) {
       setImportedReviewItems(saved.importedReviewItems)
+    } else if (!savedMailboxPending) {
+      setImportedReviewItems(buildSampleReviewItems(savedEngagements))
+    } else {
+      setImportedReviewItems([])
     }
     if (Array.isArray(saved.mailboxEmails)) {
       setMailboxEmails(saved.mailboxEmails)
@@ -13420,7 +13503,7 @@ export default function App() {
   const initializeFreshWorkspaceForAccount = (account: LinkedAccount) => {
     setTaskData([])
     setNotifications([])
-    setImportedReviewItems([])
+    setImportedReviewItems(buildSampleReviewItems([]))
     setMailboxEmails([])
     setEngagements([])
     setConfig(defaultAppConfig)
@@ -13671,11 +13754,12 @@ export default function App() {
   ])
 
   useEffect(() => {
+    if (!hydrated) return
     setNotifications((current) => {
       const { next, changed } = syncDueDateNotifications(taskData, current)
       return changed ? next : current
     })
-  }, [taskData])
+  }, [hydrated, taskData])
 
   const handlePreviewDueReminders = () => {
     const dueInTwoDays = sgDateKeyOffset(2)
@@ -13757,7 +13841,7 @@ export default function App() {
       setOutlookUser(null)
       setTaskData([])
       setNotifications([])
-      setImportedReviewItems([])
+      setImportedReviewItems(buildSampleReviewItems([]))
       setMailboxEmails([])
       setEngagements([])
       setConfig(defaultAppConfig)
@@ -13925,6 +14009,43 @@ export default function App() {
     setTaskData((items) => items.filter((task) => task.id !== taskId))
     setNotifications((items) =>
       items.filter((notification) => notification.taskId !== taskId),
+    )
+  }
+  const deleteTask = (taskId: number) => {
+    const removedTask = taskData.find((task) => task.id === taskId)
+    if (!removedTask) return
+    const removedNotifications = notifications.filter(
+      (notification) => notification.taskId === taskId,
+    )
+    setTaskData((items) => items.filter((task) => task.id !== taskId))
+    setNotifications((items) =>
+      items.filter((notification) => notification.taskId !== taskId),
+    )
+    if (focusTaskId === taskId) {
+      setFocusTaskId(null)
+    }
+    if (modalTask?.id === taskId) {
+      setModalTask(null)
+    }
+    toast(
+      `Deleted "${removedTask.title}"`,
+      () => {
+        setTaskData((items) =>
+          items.some((task) => task.id === removedTask.id)
+            ? items
+            : [removedTask, ...items],
+        )
+        if (removedNotifications.length) {
+          setNotifications((items) => {
+            const existingIds = new Set(items.map((n) => n.id))
+            const restore = removedNotifications.filter(
+              (n) => !existingIds.has(n.id),
+            )
+            return restore.length ? [...restore, ...items] : items
+          })
+        }
+      },
+      "Undo",
     )
   }
   const sendImportedToReview = (items: ImportedReviewItem[]) => {
@@ -14130,7 +14251,7 @@ export default function App() {
                 }
                 return [...fresh, ...current]
               })
-              toast("Loaded 6 sample review emails with extracted subject titles & calendar deadlines")
+              toast("Loaded 8 sample task allocations in Review queue")
             }}
             {...p}
           />
@@ -14145,6 +14266,7 @@ export default function App() {
             reminderInterval={reminderInterval}
             taskData={taskData}
             onTaskChange={changeTask}
+            onDeleteTask={deleteTask}
             nav={setPage}
             currentPerson={viewingPerson}
             initialTaskId={focusTaskId}

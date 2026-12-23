@@ -3727,38 +3727,6 @@ body{min-width:0}
 }
 
 /* Hourglass due-date reminders & countdown banner */
-.topbar-hourglass {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  border: 1px solid transparent;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-
-.topbar-hourglass:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(74, 17, 48, 0.16);
-}
-
-.topbar-hourglass.warning {
-  background: #fef3c7;
-  color: #92400e;
-  border-color: #fcd34d;
-}
-
-.topbar-hourglass.urgent,
-.topbar-hourglass.overdue {
-  background: #fee2e2;
-  color: #991b1b;
-  border-color: #fca5a5;
-}
-
 .hourglass-banner {
   display: flex;
   align-items: flex-start;
@@ -4114,3 +4082,51 @@ body{min-width:0}
     max-height: 260px;
   }
 }
+
+.danger-btn {
+  color: #dc2626 !important;
+  margin-left: auto;
+}
+
+.danger-btn:hover {
+  background: #fef2f2 !important;
+}
+
+.danger-solid {
+  background: #dc2626;
+  border: 1px solid #b91c1c;
+  color: #fff;
+}
+
+.danger-solid:hover {
+  background: #b91c1c;
+}
+
+.danger-menu-item {
+  color: #dc2626 !important;
+  border-top: 1px solid #fce7f3;
+}
+
+.danger-menu-item:hover {
+  background: #fef2f2 !important;
+}
+
+.drawer-delete-confirm {
+  margin: 0 20px 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drawer-delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+

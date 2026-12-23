@@ -81,13 +81,19 @@ export function parseTaskDueDate(due: string, now: Date = new Date()): Date | nu
   const cleaned = trimmed
     .replace(/\bSGT\b/gi, "+08:00")
     .replace(/^[A-Za-z]+,\s*/, "");
-  const parsed = new Date(cleaned);
-  if (!Number.isNaN(parsed.getTime())) {
+  const hasExplicitYear = /\b\d{4}\b/.test(cleaned);
+  const currentYear = todayKey.slice(0, 4);
+  const withYear = hasExplicitYear ? cleaned : `${cleaned} ${currentYear}`;
+  const parsed = new Date(withYear);
+  if (!Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() >= 2020) {
     return parsed;
   }
 
   const fallback = new Date(trimmed);
-  return Number.isNaN(fallback.getTime()) ? null : fallback;
+  if (!Number.isNaN(fallback.getTime()) && fallback.getUTCFullYear() >= 2020) {
+    return fallback;
+  }
+  return null;
 }
 
 /**
@@ -225,15 +231,18 @@ export function syncDueDateNotifications<T extends DueNotificationLike>(
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const existingKeys = new Set<string>();
 
-  // 1. Remove stale reminders (completed tasks, changed due dates, or 1d reminder no longer To do / In progress)
+  // 1. Remove invalid/orphaned notifications (missing or deleted task) and stale 2d/1d reminders
   const kept = existing.filter((item) => {
-    if (item.kind !== "due-2d" && item.kind !== "due-1d") return true;
-    if (!item.taskId) return true;
+    if (!item.taskId) {
+      changed = true;
+      return false;
+    }
     const task = taskById.get(item.taskId);
     if (!task) {
       changed = true;
       return false;
     }
+    if (item.kind !== "due-2d" && item.kind !== "due-1d") return true;
     if (task.status === "Completed") {
       changed = true;
       return false;
